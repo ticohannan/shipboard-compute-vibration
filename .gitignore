@@ -1,0 +1,21 @@
+# Private working notes, decision logs and drafts: never published
+_internal/
+CLAUDE.local.md
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# bulk data and results: release assets, never git
+data/raw/
+results/bulk/
+*.csv.gz
+*.npz
+*.mat
+*.h5

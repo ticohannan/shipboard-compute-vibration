@@ -1,0 +1,12 @@
+#!/bin/sh
+# Refuse staged files over 25 MB: bulk files go to release assets (see README, "Large files").
+limit=26214400
+bad=0
+for f in $(git diff --cached --name-only --diff-filter=AM); do
+  size=$(git cat-file -s ":$f" 2>/dev/null) || continue
+  if [ "$size" -gt "$limit" ]; then
+    echo "pre-commit: $f is $((size / 1048576)) MB (limit 25 MB). Upload it as a release asset instead." >&2
+    bad=1
+  fi
+done
+exit $bad
