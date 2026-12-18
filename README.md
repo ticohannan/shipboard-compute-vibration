@@ -24,7 +24,10 @@ Each node logs its own sensors to local microSD. RS485 carries start, stop and s
 
 ## Layout
 
-Folders are added as their code arrives:
+- `datasheets/`: unmodified manufacturer datasheets, drawings and pinout cards, one subfolder per part, each with a `MANIFEST.md` (third-party files, see License)
+- `docs/hardware/`: specification notes for each part as used in this project
+
+Folders added as their code arrives:
 
 - `firmware/teensy/`: logger firmware (sensor drivers, PPS timing, SD logging, RS485 commands)
 - `host/pi/`: RS485 master (start and stop scheduling, status log)
@@ -50,5 +53,7 @@ Every number in this repository is labelled as documented (with source and date)
 ## License
 
 BSD 3-Clause. Copyright (c) 2026, Tico Hannan. See [LICENSE](LICENSE).
+
+The files in `datasheets/` belong to their publishers and are not covered by this license; see [datasheets/README.md](datasheets/README.md).
 
 Prepared with assistance from AI.

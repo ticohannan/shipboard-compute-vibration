@@ -1,0 +1,9 @@
+# Manufacturer datasheets
+
+Unmodified copies of datasheets, manuals, pinout cards and drawings published by the manufacturers and vendors of the hardware used here. They stay the property of their publishers. They are **not** covered by this repository's BSD 3-Clause license or by its copyright notice, and they are kept only as reference copies for this project.
+
+Each subfolder covers one part. Its `MANIFEST.md` lists every file with publisher, source URL, retrieval date, size and SHA-256. Files over the 25 MB git limit are not committed; the manifest lists them as release assets.
+
+| Folder | Part |
+| --- | --- |
+| [teensy41/](teensy41/) | PJRC Teensy 4.1 and its NXP i.MX RT1060 processor |
