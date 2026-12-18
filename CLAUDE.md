@@ -1,6 +1,7 @@
 # Working in shipboard-compute-vibration
 
-- No code yet. Add the real build and test commands and the code layout here when they exist; don't write placeholders.
+- Code: Teensy 4.1 Arduino sketches in `firmware/teensy/<sketch>/`. Build check: `arduino-cli compile --fqbn teensy:avr:teensy41 firmware/teensy/<sketch>` (Teensy core from https://www.pjrc.com/teensy/package_teensy_index.json; tested with teensy:avr 1.62.0). No hardware tests run automatically. Add new commands and layout here when they exist; don't write placeholders.
+- `docs/bringup/`: bench procedures, wiring and test plans.
 - `datasheets/<part>/`: unmodified third-party files plus `MANIFEST.md` (publisher, source URL, retrieval date, bytes, SHA-256); outside the BSD license. Files over 25 MB are listed under "Release assets" in the manifest, not committed.
 - `docs/hardware/<part>.md`: our own spec notes; every number labelled with its source and date.
 - Large files (vibration recordings, logs, solver output) never go in git: enable the hook once per clone with `git config core.hooksPath tools/hooks` (refuses files over 25 MB); bulk files are release assets that Tico uploads from his computer with `gh`, listed with name, size, SHA-256 and origin in a committed note.

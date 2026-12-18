@@ -26,10 +26,11 @@ Each node logs its own sensors to local microSD. RS485 carries start, stop and s
 
 - `datasheets/`: unmodified manufacturer datasheets, drawings and pinout cards, one subfolder per part, each with a `MANIFEST.md` (third-party files, see License)
 - `docs/hardware/`: specification notes for each part as used in this project
+- `docs/bringup/`: breadboard bring-up and bench test procedures
+- `firmware/teensy/`: Teensy 4.1 sketches; so far `iis3dwb_bringup/` (reads the IIS3DWB over SPI and prints 100 Hz block averages)
 
 Folders added as their code arrives:
 
-- `firmware/teensy/`: logger firmware (sensor drivers, PPS timing, SD logging, RS485 commands)
 - `host/pi/`: RS485 master (start and stop scheduling, status log)
 - `host/laptop/`: Python serial tools for Windows
 - `analysis/`: reading the binary log files, spectra and Grms
