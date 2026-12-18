@@ -7,5 +7,5 @@
 ## Authorship and pushing
 - Commit as Tico Hannan <327236309+ticohannan@users.noreply.github.com>. Tico is the author: no Co-Authored-By, Claude-Session or "Generated with" lines in commits, files, reports or comments.
 - When Tico asks for a push, commit straight to main and push main: no branch and no pull request unless he asks. If the push is rejected, pull with rebase, rerun the checks and push again. Never force-push or rewrite history.
-- AI-use statement: none. Published text names no vendor or model.
+- AI-use statement: allowed, exactly "Prepared with assistance from AI." (README and documents) and no vendor or model name.
 - Published text has no AI-workflow or chat-session talk and no responsibility boilerplate; refer to Tico as "Tico". Copyright "Tico Hannan", BSD-3-Clause.
