@@ -1,5 +1,54 @@
 # shipboard-compute-vibration
 
+Test code for measuring vessel motion and machinery vibration at a desktop PC with a full-size GPU, as a first field test for GPU servers in mini-datacenters on offshore gas platforms. The test PC case rides on a vessel on the US Gulf Coast. Two logger nodes record:
+
+1. Wave-induced vessel motion: roll, pitch, heave and slamming.
+2. Machinery vibration from engines, generators, propeller and pumps, as it reaches the PC case, the motherboard and the GPU.
+
+## Hardware
+
+| Role | Part | Interface |
+| --- | --- | --- |
+| Logger, one per node | Teensy 4.1 (pre-soldered headers), built-in microSD socket | |
+| Vibration and shock (class B) | ST IIS3DWB on the STEVAL-MKI208V1K kit | SPI |
+| Wave motion and tilt (class A) | ST LSM6DSV16X, SparkFun 6DoF breakout | I2C (Qwiic) |
+| Impacts above the class B range | Analog Devices ADXL375, Adafruit breakout | I2C or SPI |
+| Time base | Adafruit Ultimate GPS (PPS output) with an active external antenna | UART + PPS |
+| Control bus | Waveshare isolated TTL-to-RS485 modules | UART |
+| Bus master | Raspberry Pi 5 with a Waveshare isolated RS485 HAT | RS485 |
+| Laptop link (Windows, Python) | Waveshare USB-to-UART adapter with a TTL-to-RS485 module | RS485 |
+
+Node 1 sits at the PC case, with vibration sensors at the case base, on the motherboard near the PCIe slot, and at the free end of the GPU card. Node 2 is a deck reference near the engine room.
+
+Each node logs its own sensors to local microSD. RS485 carries start, stop and status only. The Pi schedules each start and stop on a GPS PPS edge so that both nodes begin and end together.
+
+## Layout
+
+Folders are added as their code arrives:
+
+- `firmware/teensy/`: logger firmware (sensor drivers, PPS timing, SD logging, RS485 commands)
+- `host/pi/`: RS485 master (start and stop scheduling, status log)
+- `host/laptop/`: Python serial tools for Windows
+- `analysis/`: reading the binary log files, spectra and Grms
+
+## Setup
+
+Enable the repository's pre-commit hook once per clone:
+
+```
+git config core.hooksPath tools/hooks
+```
+
+## Large files
+
+Recordings, logs and analysis output do not go in git. The pre-commit hook refuses any staged file over 25 MB. Bulk files are attached to GitHub releases, and each one is listed in a committed note with its name, size, SHA-256 and origin.
+
+## Numbers
+
+Every number in this repository is labelled as documented (with source and date), assumed, simulated or measured.
+
 ## License
 
 BSD 3-Clause. Copyright (c) 2026, Tico Hannan. See [LICENSE](LICENSE).
+
+Prepared with assistance from AI.

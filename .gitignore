@@ -12,7 +12,14 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
+# Firmware builds (Arduino/Teensyduino, PlatformIO)
+build/
+.pio/
+*.elf
+*.hex
+
 # bulk data and results: release assets, never git
+*.bin
 data/raw/
 results/bulk/
 *.csv.gz
