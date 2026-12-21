@@ -55,6 +55,12 @@ jobs:
         run: |
           arduino-cli core update-index --additional-urls "$TEENSY_INDEX"
           arduino-cli core install "$TEENSY_CORE" --additional-urls "$TEENSY_INDEX"
+      - name: Install libraries
+        run: |
+          arduino-cli lib update-index
+          { grep -v '^[[:space:]]*\(#\|$\)' firmware/teensy/libraries.txt || true; } | while IFS= read -r lib; do
+            arduino-cli lib install "$lib"
+          done
       - name: Compile sketches
         run: |
           status=0

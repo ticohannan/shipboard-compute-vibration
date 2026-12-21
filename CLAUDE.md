@@ -1,6 +1,6 @@
 # Working in shipboard-compute-vibration
 
-- Code: Teensy 4.1 Arduino sketches in `firmware/teensy/<sketch>/`. Build check: `arduino-cli compile --fqbn teensy:avr:teensy41 firmware/teensy/<sketch>` (Teensy core from https://www.pjrc.com/teensy/package_teensy_index.json; tested with teensy:avr 1.62.0). No hardware tests run automatically. Add new commands and layout here when they exist; don't write placeholders.
+- Code: Teensy 4.1 Arduino sketches in `firmware/teensy/<sketch>/`. Build check: `arduino-cli compile --fqbn teensy:avr:teensy41 firmware/teensy/<sketch>` (Teensy core from https://www.pjrc.com/teensy/package_teensy_index.json; tested with teensy:avr 1.62.0). Arduino libraries beyond the Teensy core are pinned in `firmware/teensy/libraries.txt` (`Name@version`, as `arduino-cli lib search` shows it), which CI installs before compiling; add one there in the same commit as the sketch that needs it. No hardware tests run automatically. Add new commands and layout here when they exist; don't write placeholders.
 - `docs/bringup/`: bench procedures, wiring and test plans.
 - `datasheets/<part>/`: unmodified third-party files plus `MANIFEST.md` (publisher, source URL, retrieval date, bytes, SHA-256); outside the BSD license. Files over 25 MB are listed under "Release assets" in the manifest, not committed.
 - `docs/hardware/<part>.md`: our own spec notes; every number labelled with its source and date.
