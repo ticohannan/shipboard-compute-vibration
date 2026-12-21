@@ -1,0 +1,3 @@
+#!/bin/sh
+# Refuse commit messages with AI attribution lines or a blocked term (see tools/ci/policy_check.sh).
+exec "$(git rev-parse --show-toplevel)/tools/ci/policy_check.sh" --message "$1"

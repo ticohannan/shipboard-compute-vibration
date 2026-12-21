@@ -9,4 +9,6 @@ for f in $(git diff --cached --name-only --diff-filter=AM); do
     bad=1
   fi
 done
+# Refuse staged files that contain a term from .git/info/blocked-terms.
+"$(git rev-parse --show-toplevel)/tools/ci/policy_check.sh" --staged || bad=1
 exit $bad

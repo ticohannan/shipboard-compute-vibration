@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Repository checks
+        env:
+          BLOCKED_TERMS: ${{ secrets.BLOCKED_TERMS }}
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BRANCH: ${{ github.head_ref }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            range="$PR_BASE..$PR_HEAD"
+          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]; then
+            range="$PUSH_BEFORE..HEAD"
+          else
+            range="HEAD~1..HEAD"
+          fi
+          bash tools/ci/policy_check.sh --tree --range "$range"
+
+  firmware:
+    name: firmware
+    runs-on: ubuntu-latest
+    env:
+      TEENSY_INDEX: https://www.pjrc.com/teensy/package_teensy_index.json
+      TEENSY_CORE: teensy:avr@1.62.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.arduino15
+          key: arduino15-${{ runner.os }}-teensy-1.62.0
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install Teensy core
+        run: |
+          arduino-cli core update-index --additional-urls "$TEENSY_INDEX"
+          arduino-cli core install "$TEENSY_CORE" --additional-urls "$TEENSY_INDEX"
+      - name: Compile sketches
+        run: |
+          status=0
+          for d in firmware/teensy/*/; do
+            echo "::group::$d"
+            arduino-cli compile --fqbn teensy:avr:teensy41 "$d" || status=1
+            echo "::endgroup::"
+          done
+          exit $status

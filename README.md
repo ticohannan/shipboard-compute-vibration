@@ -43,6 +43,10 @@ Enable the repository's pre-commit hook once per clone:
 git config core.hooksPath tools/hooks
 ```
 
+## Contributing
+
+Changes to `main` come through pull requests from branches named `<github-username>/<topic>`. CI builds every Teensy sketch and runs the repository checks in `tools/ci/policy_check.sh` on each pull request and each push to `main`.
+
 ## Large files
 
 Recordings, logs and analysis output do not go in git. The pre-commit hook refuses any staged file over 25 MB. Bulk files are attached to GitHub releases, and each one is listed in a committed note with its name, size, SHA-256 and origin.
