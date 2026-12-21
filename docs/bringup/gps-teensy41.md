@@ -4,7 +4,7 @@ Goal: show that the Teensy 4.1 reads position messages from the GPS and times it
 
 Sources for the numbers below:
 
-- **[AF]**: Adafruit Ultimate GPS guide, https://learn.adafruit.com/adafruit-ultimate-gps (retrieved 2026-12-18)
+- **[AF]**: Adafruit Ultimate GPS guide, https://learn.adafruit.com/adafruit-ultimate-gps (retrieved 2026-12-18); a PDF copy of the guide (retrieved 2026-12-21) and the GPS module datasheet are in `datasheets/pa1616s/`
 - **[PJRC]**: PJRC Teensy 4.1 page and pinout card, copies in `datasheets/teensy41/` (retrieved 2026-12-18)
 
 Numbers not from these are marked *assumed*, *calculated* or *measured*.
