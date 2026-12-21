@@ -7,6 +7,7 @@ Each subfolder covers one part. Its `MANIFEST.md` lists every file with publishe
 | Folder | Part |
 | --- | --- |
 | [teensy41/](teensy41/) | PJRC Teensy 4.1 and its NXP i.MX RT1060 processor |
+| [raspberry-pi-5/](raspberry-pi-5/) | Raspberry Pi 5 (product brief, mechanical drawing) and its RP1 I/O controller |
 | [iis3dwb/](iis3dwb/) | ST IIS3DWB vibration sensor and its STEVAL-MKI208V1K evaluation kit |
 | [lsm6dsv16x/](lsm6dsv16x/) | ST LSM6DSV16X IMU and the SparkFun Micro 6DoF breakout (SEN-21336) |
 | [ics43434/](ics43434/) | TDK ICS-43434 I2S MEMS microphone and the Adafruit breakout (product 6049) |
