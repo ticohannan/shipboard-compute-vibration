@@ -11,7 +11,7 @@ Test code for measuring vessel motion and machinery vibration at a desktop PC wi
 | --- | --- | --- |
 | Logger, one per node | Teensy 4.1 (pre-soldered headers), built-in microSD socket | |
 | Vibration and shock (class B) | ST IIS3DWB on the STEVAL-MKI208V1K kit | SPI |
-| Wave motion and tilt (class A) | ST LSM6DSV16X, SparkFun 6DoF breakout | I2C (Qwiic) |
+| Wave motion and tilt (class A) | ST LSM6DSV16X, SparkFun Micro 6DoF breakout (SEN-21336) | I2C only (Qwiic) |
 | Impacts above the class B range | Analog Devices ADXL375, Adafruit breakout | I2C or SPI |
 | Time base | Adafruit Ultimate GPS (PPS output) with an active external antenna | UART + PPS |
 | Control bus | Waveshare isolated TTL-to-RS485 modules | UART |
