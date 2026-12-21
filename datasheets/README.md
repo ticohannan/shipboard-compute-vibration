@@ -15,4 +15,5 @@ Each subfolder covers one part. Its `MANIFEST.md` lists every file with publishe
 | [ds3235/](ds3235/) | DSSERVO DS3235 servo (bench test arm) |
 | [pa1616s/](pa1616s/) | Adafruit Ultimate GPS breakout (product 746) with the CDTop CD-PA1616S module, and the Adafruit external active antenna (product 960) |
 | [adxl375/](adxl375/) | Analog Devices ADXL375 ±200 g accelerometer and the Adafruit breakout (product 5374) |
-| [ds18b20/](ds18b20/) | DS18B20 temperature sensor and the SparkFun waterproof probe (SEN-11050); product page only so far |
+| [ds18b20/](ds18b20/) | Maxim DS18B20 temperature sensor and the SparkFun waterproof probe (SEN-11050) |
+| [waveshare-ttl-to-rs485-b/](waveshare-ttl-to-rs485-b/) | Waveshare TTL TO RS485 (B) isolated converter (product and wiki pages, drawings; no maker datasheet) |
