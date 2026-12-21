@@ -2,12 +2,13 @@
 
 Goal: show that the Teensy 4.1 reads the IIS3DWB (STEVAL-MKI208V1K kit) over SPI on a breadboard, then plan a servo-driven arm that swings the sensor at 0.1 to 1 Hz to check calibration and low-frequency performance.
 
-Sources for the numbers below, all retrieved 2026-12-18 unless noted:
+Sources for the numbers below:
 
-- **[IIS]**: ST IIS3DWB datasheet, https://www.st.com/resource/en/datasheet/iis3dwb.pdf
-- **[PJRC]**: PJRC Teensy 4.1 page and pinout card (in `datasheets/teensy41/`)
-- **[TD]**: PJRC Teensyduino download page, https://www.pjrc.com/teensy/td_download.html
-- **[DS]**: DSSERVO DS3235 / DS3235-180 / DS3235-270 datasheet, https://hajim.rochester.edu/me/sites/kelley/me240/DS3235-270_datasheet.pdf
+- **[IIS]**: ST IIS3DWB datasheet DS12569 Rev 8, copy in `datasheets/iis3dwb/` (retrieved 2026-12-21)
+- **[KIT]**: ST STEVAL-MKI208V1K data brief DB4012 Rev 4, copy in `datasheets/iis3dwb/` (retrieved 2026-12-21)
+- **[PJRC]**: PJRC Teensy 4.1 page and pinout card, copies in `datasheets/teensy41/` (retrieved 2026-12-18)
+- **[TD]**: PJRC Teensyduino download page, https://www.pjrc.com/teensy/td_download.html (retrieved 2026-12-18)
+- **[DS]**: DSSERVO DS3235 / DS3235-180 / DS3235-270 datasheet, copy in `datasheets/ds3235/` (retrieved 2026-12-21)
 
 Numbers not from these are marked *assumed* or *calculated*.
 
@@ -15,18 +16,21 @@ Numbers not from these are marked *assumed* or *calculated*.
 
 Power the Teensy from USB only for this test. Do not connect the 5 V servo supply to Teensy VIN while USB is plugged in [PJRC].
 
-| IIS3DWB signal (adapter label) | Teensy 4.1 pin | Notes |
-| --- | --- | --- |
-| VDD | 3.3V | IIS3DWB VDD range 2.1 to 3.6 V [IIS] |
-| VDD_IO | 3.3V | 1.62 V to VDD + 0.1 V [IIS] |
-| GND | GND | |
-| CS | 10 | SPI chip select [PJRC] |
-| SCL / SPC (clock) | 13 (SCK) | Teensy's LED is also on pin 13, so it flickers while running [PJRC] |
-| SDA / SDI (data in) | 11 (MOSI) | |
-| SDO (data out) | 12 (MISO) | |
-| INT1, INT2 | not connected | INT1 must be low or unconnected at power-up [IIS] |
+The kit's sensor board connects by its cable to the STEVAL-MKIGIBV2 adapter, which has standard DIL24 pins: 1 to 12 down one side, 13 to 24 back up the other, pin 1 opposite pin 24 [KIT]. Wire the adapter pins:
 
-The adapter's 24 pins carry these signal names, but the adapter pin numbers are not given in this note: read them from the circuit schematic (Figure 1) in the STEVAL-MKI208V1K data brief, https://www.st.com/resource/en/data_brief/steval-mki208v1k.pdf, or from the board silkscreen. Check each with a continuity tester before powering up. If WHO_AM_I reads back correctly (section 3), the SPI wiring is right.
+| Adapter pin | Signal [KIT] | Teensy 4.1 pin | Notes |
+| --- | --- | --- | --- |
+| 1 | VDD | 3.3V | IIS3DWB VDD range 2.1 to 3.6 V [IIS] |
+| 2 | VDDIO | 3.3V | 1.62 V to VDD + 0.1 V [IIS] |
+| 13 | GND | GND | |
+| 19 | CS | 10 | SPI chip select [PJRC] |
+| 20 | SCL (SPI clock) | 13 (SCK) | Teensy's LED is also on pin 13, so it flickers while running [PJRC] |
+| 21 | SDA (SPI data in) | 11 (MOSI) | |
+| 22 | SDO-SA0 (SPI data out) | 12 (MISO) | |
+| 14, 15 | INT1, INT2 | not connected | INT1 must be low or unconnected at power-up [IIS] |
+| 3 to 12, 16 to 18, 23, 24 | OCS, CSX, SDX, OSDO, unused | not connected | Auxiliary-interface pins not used by the IIS3DWB |
+
+The sensor board already has 33 Ω series resistors on CS, SCL, SDA and SDO [KIT], which helps with jumper wiring. If WHO_AM_I reads back correctly (section 3), the SPI wiring is right.
 
 Plug the adapter across the breadboard's centre gap. Use short jumpers (under about 15 cm, *assumed* safe at 8 MHz) and keep the ground jumper next to the SPI jumpers.
 
@@ -56,8 +60,8 @@ Arduino IDE 2.0.4 or later works; 2.3.10 or later is recommended. Do not use the
    0x7B is the IIS3DWB's fixed WHO_AM_I value [IIS]. 0xA0 turns the accelerometer on at ±2 g; 0x44 sets block data update and address auto-increment [IIS].
 
 4. Then 100 lines per second, each the average of all samples in a 10 ms block. Check:
-   - `n` is about 267 every line (*calculated*: 26.7 kHz output data rate [IIS] × 10 ms). A lower number means the loop missed samples.
-   - With the board lying flat, the axis pointing up reads about +1.0 g and the other two about 0 g. Expect some factory offset (*assumed* up to a few tens of mg), so exact values will differ.
+   - `n` is about 267 every line (*calculated*: 26.667 kHz output data rate × 10 ms [IIS]); the rate is accurate to ±1 % typical [IIS], so 264 to 270 is normal. A clearly lower number means the loop missed samples.
+   - With the board lying flat, the axis pointing up reads about +1.0 g and the other two about 0 g. Factory zero-g offset is ±60 mg typical, ±180 mg maximum [IIS], so expect readings to differ from exactly 0 and 1 g until the six-position test (section 5) removes the offset.
    - `temp_C` is near room temperature. It is uncalibrated: 256 LSB/°C, offset up to ±15 °C [IIS].
 5. Turn the board so each axis points up, then down. Each should read about +1 g and −1 g. This is the first six-position check (section 5).
 
@@ -77,7 +81,7 @@ Command-line build (optional): `arduino-cli compile --fqbn teensy:avr:teensy41 f
 
 ### Servo: DS3235 series
 
-The datasheet found covers DS3235, DS3235-180 and DS3235-270 [DS]; no separate "DS3235MG" sheet was found, so confirm that the label matches one of these. Values [DS]:
+The datasheet covers DS3235, DS3235-180 and DS3235-270 [DS]; no separate "DS3235MG" sheet was found, so confirm that the label matches one of these. Values [DS]:
 
 | Item | Value |
 | --- | --- |
@@ -105,7 +109,7 @@ Add a 1000 µF, 10 V or higher electrolytic capacitor across the servo power and
 
 - Arm length to the sensor centre L = 0.10 m (*assumed*; measure the real one, because amplitude scales with it).
 - Stiff, light arm (aluminium bar or 3D-printed beam) on a metal servo horn, sensor board bonded flat at the end (cyanoacrylate on Kapton tape).
-- The STEVAL kit cable stays connected to the adapter on the breadboard; the cable length is not stated by ST. Tie the cable to the arm near the axis so it bends in one place and does not pull on the sensor.
+- The STEVAL kit cable stays connected to the adapter on the breadboard; the data brief does not state the cable length [KIT]. Tie the cable to the arm near the axis so it bends in one place and does not pull on the sensor.
 - Clamp the servo to a heavy base or the bench so the base does not rock.
 
 ## 5. Calibration and performance tests

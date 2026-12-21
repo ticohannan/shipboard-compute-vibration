@@ -7,3 +7,5 @@ Each subfolder covers one part. Its `MANIFEST.md` lists every file with publishe
 | Folder | Part |
 | --- | --- |
 | [teensy41/](teensy41/) | PJRC Teensy 4.1 and its NXP i.MX RT1060 processor |
+| [iis3dwb/](iis3dwb/) | ST IIS3DWB vibration sensor and its STEVAL-MKI208V1K evaluation kit |
+| [ds3235/](ds3235/) | DSSERVO DS3235 servo (bench test arm) |

@@ -10,11 +10,11 @@
 // block means no samples were missed. Averaging every sample also acts as a
 // simple anti-alias filter for the 100 Hz output.
 //
-// Wiring (STEVAL-MKI208V1K adapter -> Teensy 4.1):
-//   VDD, VDD_IO -> 3.3V     GND -> GND
-//   SCL/SPC     -> 13 (SCK) SDA/SDI -> 11 (MOSI)
-//   SDO         -> 12 (MISO) CS     -> 10
-//   INT1, INT2  -> not connected
+// Wiring (STEVAL-MKIGIBV2 DIL24 adapter pin -> Teensy 4.1 pin):
+//   1 VDD, 2 VDDIO -> 3.3V     13 GND -> GND
+//   19 CS          -> 10       20 SCL (SPI clock) -> 13 (SCK)
+//   21 SDA (SDI)   -> 11 (MOSI) 22 SDO-SA0 (SDO)  -> 12 (MISO)
+//   14 INT1, 15 INT2 -> not connected
 //
 // Register values: IIS3DWB datasheet (STMicroelectronics).
 //
