@@ -70,6 +70,30 @@ The fusion is a complementary filter with a 1 s time constant (*assumed*), so it
 
 ## 4. Measurements
 
-None yet on the Teensy. The three boards had not been wired to it as of 2026-12-21. Record here for each IMU: date, bus, WHO_AM_I, `|a|_g` flat and still, `reads_per_s` and `errors`.
+All *measured* on one Teensy 4.1 with the three boards on a breadboard, wired as in section 1, the two ICS-43434 microphones on the same board.
+
+**Bring-up sketch, 2026-12-21.** WHO_AM_I 0x70 on all three buses, address 0x6B on each. Boards resting at an angle on their cables, not flat:
+
+| IMU | Bus | `\|a\|_g` (range over 3 lines) | Gyro, deg/s | `errors` |
+| --- | --- | --- | --- | --- |
+| 0 | `Wire` | 1.013 to 1.015 | within ±1.3 | 0 |
+| 1 | `Wire1` | 1.002 to 1.007 | within ±2.1 | 0 |
+| 2 | `Wire2` | 0.994 to 0.997 | within ±1.1 | 0 |
+
+`roll_acc` and `roll_fused` agreed within 0.3° on every line.
+
+`reads_per_s` per IMU against the I2C clock, with the sketch reading one 14-byte block at a time:
+
+| IMUs on the board | I2C clock | `reads_per_s` per IMU | `errors` |
+| --- | --- | --- | --- |
+| 1 | 400 kHz | 710 to 720 | 0 |
+| 3 | 400 kHz | 455 | 0 |
+| 3 | 1 MHz | 670 | 0 |
+
+The first two rows match the *calculated* 720 and 460 of section 3. At 1 MHz the per-IMU rate is still 70 % of the 960 Hz sensor rate, so reading every sample needs the FIFO either way. 1 MHz ran without errors on short bench leads only; it has not been tried on the final cable lengths.
+
+**`rig_node`, 2026-12-22**, through the notebook (section 5.3, self-test `bus_speed`): `imu_0`, `imu_1` and `imu_2` each 198 reads/s, 0 errors, with the microphones running.
+
+Once, after the board had been reset several times, `i2c_scan` found nothing on `Wire` and `bus_speed` gave `imu_0` 0 reads/s while `Wire1` and `Wire2` worked. Re-seating the wires did not help; removing power from the Teensy for 5 s did. This fits an IMU left holding SDA low by a reset in the middle of a read (*assumed*: not confirmed with a meter or scope). A node that resets on the vessel would lose that IMU until someone removes power, so the firmware should free the bus at start-up (clock SCL until SDA is released, then a stop condition) before `Wire.begin()`.
 
 Prepared with assistance from AI.
