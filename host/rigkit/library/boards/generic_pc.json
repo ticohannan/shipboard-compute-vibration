@@ -1,0 +1,12 @@
+{
+  "id": "generic_pc",
+  "name": "PC",
+  "source": "No pin map: a PC joins buses through its ports (Ethernet, USB serial adapters, USB cameras).",
+  "logic_v": null,
+  "five_v_tolerant": null,
+  "header": {"columns": []},
+  "rails": [],
+  "ports": {},
+  "open_ports": true,
+  "capabilities": {"analog": [], "digital": []}
+}

@@ -1,6 +1,6 @@
 # shipboard-compute-vibration
 
-Test code for measuring vessel motion and machinery vibration at a desktop PC with a full-size GPU, as a first field test for GPU servers in mini-datacenters on offshore gas platforms. The test PC case rides on a vessel on the US Gulf Coast. Two logger nodes record:
+Test code for measuring vessel motion and machinery vibration at a desktop PC with a full-size GPU. The test PC case rides on a vessel. Two logger nodes record:
 
 1. Wave-induced vessel motion: roll, pitch, heave and slamming.
 2. Machinery vibration from engines, generators, propeller and pumps, as it reaches the PC case, the motherboard and the GPU.
@@ -27,12 +27,16 @@ Each node logs its own sensors to local microSD. RS485 carries start, stop and s
 - `datasheets/`: unmodified manufacturer datasheets, drawings and pinout cards, one subfolder per part, each with a `MANIFEST.md` (third-party files, see License)
 - `docs/hardware/`: specification notes for each part as used in this project
 - `docs/bringup/`: breadboard bring-up and bench test procedures
-- `firmware/teensy/`: Teensy 4.1 sketches; so far `iis3dwb_bringup/` (reads the IIS3DWB over SPI and prints 100 Hz block averages)
+- `firmware/teensy/`: Teensy 4.1 sketches, one folder per sketch: the bring-up sketches and `rig_node/`, the logger firmware for the control bus
+- `docs/design/`: design of the orchestration, firmware and test software; common faults and the checks for them
+- `host/rigkit/`: Python package for configuration, wiring drawings, the control bus, checks and calibration; not tied to this experiment
+- `host/laptop/`: the Jupyter notebook for the orchestration laptop and the experiment configuration files
+- `host/pi/`: Raspberry Pi service (RS485 master, time marks, status log, DS18B20 and GPS logging)
+- `host/testpc/`: agent for the test PC (loads and Windows diagnostics)
+- `host/tests/`: tests for `rigkit` and for the firmware's node code
 
 Folders added as their code arrives:
 
-- `host/pi/`: RS485 master (start and stop scheduling, status log)
-- `host/laptop/`: Python serial tools for Windows
 - `analysis/`: reading the binary log files, spectra and Grms
 
 ## Setup
@@ -45,7 +49,7 @@ git config core.hooksPath tools/hooks
 
 ## Contributing
 
-Changes to `main` come through pull requests from branches named `<github-username>/<topic>`. CI builds every Teensy sketch and runs the repository checks in `tools/ci/policy_check.sh` on each pull request and each push to `main`.
+Changes to `main` come through pull requests from branches named `<github-username>/<topic>`. CI builds every Teensy sketch, runs the Python unit tests in `host/tests/` and runs the repository checks in `tools/ci/policy_check.sh` on each pull request and each push to `main`.
 
 ## Large files
 

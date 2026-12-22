@@ -38,6 +38,19 @@ jobs:
           fi
           bash tools/ci/policy_check.sh --tree --range "$range"
 
+  host:
+    name: host
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install packages
+        run: pip install numpy scipy pandas matplotlib ipywidgets pyserial opencv-python-headless pytest
+      - name: Unit tests
+        run: python -m pytest host/tests -q
+
   firmware:
     name: firmware
     runs-on: ubuntu-latest

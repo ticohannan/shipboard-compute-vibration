@@ -1,6 +1,9 @@
 # Working in shipboard-compute-vibration
 
 - Code: Teensy 4.1 Arduino sketches in `firmware/teensy/<sketch>/`. Build check: `arduino-cli compile --fqbn teensy:avr:teensy41 firmware/teensy/<sketch>` (Teensy core from https://www.pjrc.com/teensy/package_teensy_index.json; tested with teensy:avr 1.62.0). Arduino libraries beyond the Teensy core are pinned in `firmware/teensy/libraries.txt` (`Name@version`, as `arduino-cli lib search` shows it), which CI installs before compiling; add one there in the same commit as the sketch that needs it. No hardware tests run automatically. Add new commands and layout here when they exist; don't write placeholders.
+- Host Python in `host/`: package `rigkit` (nothing experiment-specific goes in it: boards and parts are JSON in `host/rigkit/library/`, experiments are JSON in `host/laptop/configs/`), the laptop notebook `host/laptop/orchestration.ipynb` (committed without outputs; it calls `rigkit` and holds no logic of its own), tests in `host/tests/`. Test: `python -m pytest host/tests -q`. Must run on WinPython 3.12 under Windows 10 and 11 with no internet: no new dependency without adding it to `host/requirements.txt`. Design, control-bus message table and file formats: `docs/design/orchestration.md`. The Python node (`host/rigkit/node.py`) and the firmware node (`firmware/teensy/rig_node/rk_node.cpp`) must answer alike; `host/tests/test_firmware.py` builds the firmware's node code with `g++` and runs the bus tests against it.
+- `firmware/teensy/rig_node/`: `rk_core.h`, `rk_node.*` and `rk_parts.h` make no Arduino or Teensy calls (they also compile on a PC); board code goes in `rig_board.cpp`, and `rig_node.ino` holds only the description (Arduino rewrites `.ino` files, which broke functions taking types defined later). Names there carry prefixes (`M_`, `ST_`, `R_`, `StreamInfo`) because the Teensy core defines `Stream`, `FILE_READ` and similar. `host_test/` is not compiled by Arduino.
+- `host/pi/` and `host/testpc/` hold entry points and setup notes only; their logic is in `rigkit`.
 - `docs/bringup/`: bench procedures, wiring and test plans.
 - `datasheets/<part>/`: unmodified third-party files plus `MANIFEST.md` (publisher, source URL, retrieval date, bytes, SHA-256); outside the BSD license. Files over 25 MB are listed under "Release assets" in the manifest, not committed.
 - `docs/hardware/<part>.md`: our own spec notes; every number labelled with its source and date.
@@ -13,7 +16,7 @@
 - No Co-Authored-By, Claude-Session or "Generated with" lines in commits, pull requests, files, reports or comments.
 - Sponsor and partner organisations are not named anywhere in this repository: files, commit messages, branch names, pull requests or issues.
 - Working for Tico (`ticohannan`): when he asks for a push, commit straight to main and push main, with no branch and no pull request unless he asks.
-- Everyone else: work on a branch named `<github-username>/<topic>`, push it and open a pull request to main. The `checks` and `firmware` CI jobs must pass; Tico merges.
+- Everyone else: work on a branch named `<github-username>/<topic>`, push it and open a pull request to main. The `checks`, `host` and `firmware` CI jobs must pass; Tico merges.
 - If a push is rejected, pull with rebase, rerun the checks and push again. Never force-push main or rewrite its history.
 - AI-use statement: allowed, exactly "Prepared with assistance from AI." (README and documents) and no vendor or model name.
 - Published text has no AI-workflow or chat-session talk and no responsibility boilerplate; refer to Tico as "Tico". Copyright "Tico Hannan", BSD-3-Clause.

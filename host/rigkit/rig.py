@@ -1,0 +1,202 @@
+# Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+"""High-level operations on a rig: the calls the notebook cells make.
+
+A ``Rig`` joins an experiment configuration to a control bus. ``Rig.simulated``
+builds the same object on an in-process bus of simulated nodes.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import struct
+import time
+import zlib
+
+from . import config as cfgmod
+from .capture import read_capture
+from .library import Library
+from .protocol import Msg, pack_file_read
+from .simnode import SimNode
+from .transport import Bus, BusError, LoopbackTransport, open_transport
+
+
+def stream_of(cfg: dict, lib: Library, device_id: str) -> dict:
+    """The device's data stream: the part's default with the device's own overrides."""
+    dev = cfg["devices"][device_id]
+    return {**lib.part(dev["part"]).get("stream", {}), **dev.get("stream", {})}
+
+
+def node_view(cfg: dict, node: str) -> dict:
+    """The part of the configuration one node needs, with the hash of the whole file."""
+    buses = {b: v for b, v in cfg["buses"].items() if v["node"] == node}
+    devices = {d: v for d, v in cfg["devices"].items() if cfgmod.device_node(cfg, d) == node}
+    return {"node": node, "experiment": cfg["experiment"]["name"], "config_sha256": cfgmod.config_hash(cfg),
+            "buses": buses, "devices": devices}
+
+
+def _sim_devices(cfg: dict, lib: Library, node: str) -> dict:
+    out = {}
+    for d, dev in cfg["devices"].items():
+        if cfgmod.device_node(cfg, d) != node:
+            continue
+        part, stream = lib.part(dev["part"]), stream_of(cfg, lib, d)
+        bus = cfg["buses"].get(dev.get("bus") or "", {})
+        out[d] = {"kind": part["kind"], "rate_hz": stream["rate_hz"], "channels": stream["channels"],
+                  "bus_type": bus.get("type"), "port": bus.get("port"), "address": dev.get("address"),
+                  "rom_id": dev.get("rom_id")}
+    return out
+
+
+class Rig:
+    def __init__(self, cfg: dict, lib: Library, bus: Bus, link_id: str = "rs485", simulated: bool = False):
+        self.cfg, self.lib, self.bus, self.link_id, self.is_simulated = cfg, lib, bus, link_id, simulated
+        self.addresses = {st["node"]: st["address"] for st in cfg["links"][link_id]["stations"]}
+
+    # ---- construction ----------------------------------------------------------
+    @classmethod
+    def simulated(cls, cfg: dict, lib: Library, link_id: str = "rs485", me: str = "laptop",
+                  line_timing: bool = False) -> "Rig":
+        link = cfg["links"][link_id]
+        nodes = [SimNode(st["address"], st["node"], _sim_devices(cfg, lib, st["node"]), clock_ppm=20.0 * i)
+                 for i, st in enumerate(link["stations"]) if st["node"] != me]
+        my_address = next(st["address"] for st in link["stations"] if st["node"] == me)
+        transport = LoopbackTransport(nodes, baud=link["baud"] if line_timing else None)
+        return cls(cfg, lib, Bus(transport, my_address, timeout=0.05, retries=1), link_id, simulated=True)
+
+    @classmethod
+    def connect(cls, cfg: dict, lib: Library, url: str | None = None, link_id: str = "rs485",
+                me: str = "laptop") -> "Rig":
+        """Open the real bus. ``url`` defaults to the port of this computer's station in the configuration."""
+        link = cfg["links"][link_id]
+        mine = next(st for st in link["stations"] if st["node"] == me)
+        transport = open_transport(url or mine["port"], link["baud"])
+        return cls(cfg, lib, Bus(transport, mine["address"]), link_id)
+
+    def remote_nodes(self) -> list[str]:
+        return [n for n, a in self.addresses.items() if a != self.bus.address]
+
+    def node_of(self, device_id: str) -> str:
+        return cfgmod.device_node(self.cfg, device_id)
+
+    # ---- link checks -------------------------------------------------------------
+    def ping_all(self):
+        import pandas as pd
+
+        rows = []
+        for node in self.remote_nodes():
+            try:
+                rows.append({"node": node, "address": self.addresses[node], "reply": True,
+                             "round_trip_ms": round(1000 * self.bus.ping(self.addresses[node]), 3)})
+            except BusError:
+                rows.append({"node": node, "address": self.addresses[node], "reply": False, "round_trip_ms": None})
+        return pd.DataFrame(rows)
+
+    def throughput(self, node: str, payload_len: int = 512, count: int = 50) -> dict:
+        return {"node": node, "simulated": self.is_simulated,
+                **self.bus.throughput(self.addresses[node], payload_len, count)}
+
+    def ident(self, node: str) -> dict:
+        return self.bus.request_json(self.addresses[node], Msg.IDENT)
+
+    def status_all(self):
+        import pandas as pd
+
+        rows = []
+        for node in self.remote_nodes():
+            try:
+                rows.append({"node": node, **self.bus.request_json(self.addresses[node], Msg.STATUS)})
+            except BusError:
+                rows.append({"node": node, "state": "NO REPLY"})
+        return pd.DataFrame(rows)
+
+    def selftest(self, node: str, test: str, timeout: float = 30.0, **args) -> dict:
+        return self.bus.request_json(self.addresses[node], Msg.SELFTEST, {"test": test, **args}, timeout=timeout)
+
+    # ---- data ---------------------------------------------------------------------
+    def peek(self, device_id: str) -> dict:
+        return self.bus.request_json(self.addresses[self.node_of(device_id)], Msg.PEEK, {"device": device_id})
+
+    def capture(self, device_id: str, seconds: float = 5.0):
+        """Record a few seconds on the node, fetch the file, return (header, DataFrame)."""
+        node = self.node_of(device_id)
+        info = self.bus.request_json(self.addresses[node], Msg.CAPTURE,
+                                     {"device": device_id, "duration_ms": int(seconds * 1000)},
+                                     timeout=seconds + 5)
+        return read_capture(self.read_file(node, info["file"]))
+
+    def list_files(self, node: str) -> list[dict]:
+        files, start = [], 0
+        while True:
+            page = self.bus.request_json(self.addresses[node], Msg.FILE_LIST, {"start": start})
+            files += page["files"]
+            if not page["more"]:
+                return files
+            start = len(files)
+
+    def read_file(self, node: str, name: str, chunk: int = 1000, progress=None) -> bytes:
+        """Download a file in chunks and check its CRC-32 against the node's."""
+        addr = self.addresses[node]
+        info = json.loads(self.bus.request(addr, Msg.FILE_INFO, name.encode("utf-8")))
+        data = bytearray()
+        while len(data) < info["size"]:
+            part = self.bus.request(addr, Msg.FILE_READ, pack_file_read(name, len(data), chunk))
+            if not part:
+                raise BusError(f"{node}:{name} ended at {len(data)} of {info['size']} bytes")
+            data += part
+            if progress:
+                progress(len(data), info["size"])
+        # Large files report no CRC-32 (summing them on the node takes too long); every frame
+        # still carries its own CRC, and run files check every block.
+        if info.get("crc32") is not None and zlib.crc32(bytes(data)) != info["crc32"]:
+            raise BusError(f"{node}:{name}: CRC-32 differs after download")
+        return bytes(data)
+
+    # ---- configuration on the nodes -----------------------------------------------
+    def push_config(self, node: str, chunk: int = 900) -> str:
+        text = json.dumps(node_view(self.cfg, node), sort_keys=True, separators=(",", ":")).encode("utf-8")
+        addr = self.addresses[node]
+        for offset in range(0, len(text), chunk):
+            self.bus.request(addr, Msg.CONFIG_PUT, struct.pack("<I", offset) + text[offset:offset + chunk])
+        digest = hashlib.sha256(text)
+        self.bus.request(addr, Msg.CONFIG_COMMIT, digest.digest())
+        return digest.hexdigest()
+
+    def node_config_hash(self, node: str) -> str | None:
+        return self.bus.request_json(self.addresses[node], Msg.CONFIG_HASH)["sha256"]
+
+    # ---- time ------------------------------------------------------------------------
+    def time_sync(self, count: int = 5, interval_s: float = 0.2, clock=time.time_ns) -> None:
+        """Send sync and follow-up broadcasts from this computer's clock.
+
+        On the bench this ties the nodes to the laptop clock. In the field the Pi sends
+        the same two messages on GPS PPS edges.
+        """
+        for i in range(count):
+            self.bus.broadcast(Msg.TIME_SYNC, struct.pack("<H", i))
+            sent = clock()
+            self.bus.broadcast(Msg.TIME_FOLLOWUP, struct.pack("<HQ", i, sent))
+            time.sleep(interval_s)
+
+    def time_pairs(self, node: str) -> list[tuple[int, int]]:
+        return [tuple(p) for p in self.bus.request_json(self.addresses[node], Msg.TIME_REPORT)["pairs"]]
+
+    # ---- run control --------------------------------------------------------------------
+    def storage_free(self) -> dict[str, int | None]:
+        out = {}
+        for node in self.remote_nodes():
+            try:
+                out[node] = self.bus.request_json(self.addresses[node], Msg.STATUS).get("storage_free")
+            except BusError:
+                out[node] = None
+        return out
+
+    def arm(self, run_id: str, start_in_s: float = 5.0, clock=time.time_ns) -> int:
+        start_utc_ns = clock() + int(start_in_s * 1e9)
+        for node in self.remote_nodes():
+            self.bus.request_json(self.addresses[node], Msg.ARM, {"run_id": run_id, "start_utc_ns": start_utc_ns})
+        return start_utc_ns
+
+    def stop(self, stop_utc_ns: int = 0) -> None:
+        for node in self.remote_nodes():
+            self.bus.request_json(self.addresses[node], Msg.STOP, {"stop_utc_ns": stop_utc_ns})

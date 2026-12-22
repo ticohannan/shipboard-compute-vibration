@@ -1,0 +1,576 @@
+// Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+#include "rk_node.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+
+namespace rk {
+
+static const char FIRMWARE[] = "rig_node 1.0";
+
+static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void put32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+static void put64(uint8_t *p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+static uint16_t get16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static uint32_t get32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint64_t get64(const uint8_t *p) { return (uint64_t)get32(p) | (uint64_t)get32(p + 4) << 32; }
+
+Node::Node(Hal &hal, uint8_t addr, const char *nodeName) : address(addr), hal_(hal) {
+  strncpy(name, nodeName, sizeof(name) - 1);
+  name[sizeof(name) - 1] = 0;
+  memset(peek_, 0, sizeof(peek_));
+}
+
+const char *Node::state() const {
+  switch (run_) {
+    case R_ARMED: return "armed";
+    case R_RUNNING: return "running";
+    case R_FAULT: return "fault";
+    default: return "idle";
+  }
+}
+
+// ---- receive ------------------------------------------------------------------------------------
+
+void Node::feed(uint8_t byte, uint64_t tUs) {
+  Rx &slot = rx_[rxHead_];
+  if (byte != 0) {
+    if (rxFill_ < MAX_WIRE) slot.raw[rxFill_++] = byte;
+    else rxOverflow_ = true;
+    return;
+  }
+  bool good = rxFill_ > 0 && !rxOverflow_;
+  uint16_t n = rxFill_;
+  rxFill_ = 0;
+  rxOverflow_ = false;
+  if (!good) return;
+  uint8_t next = (uint8_t)((rxHead_ + 1) % RX_SLOTS);
+  if (next == rxTail_) { frameErrors_++; return; }  // queue full: the frame is dropped and the master retries
+  slot.n = n;
+  slot.tUs = tUs;
+  rxHead_ = next;
+}
+
+void Node::service() {
+  while (rxTail_ != rxHead_) {
+    Rx &slot = rx_[rxTail_];
+    int n = cobsDecode(slot.raw, slot.n, body_, sizeof(body_));
+    if (n >= 6 && get16(body_ + n - 2) == crc16(body_, (size_t)n - 2)) handle(body_, n - 2, slot.tUs);
+    else frameErrors_++;
+    rxTail_ = (uint8_t)((rxTail_ + 1) % RX_SLOTS);
+  }
+  uint64_t now = hal_.micros64();
+  if (run_ == R_ARMED && now >= startLocalUs_) beginRun();
+  if (run_ == R_RUNNING) {
+    logStreams();
+    if (stopLocalUs_ && now >= stopLocalUs_) endRun();
+  }
+}
+
+void Node::handle(const uint8_t *body, int n, uint64_t tUs) {
+  uint8_t dst = body[0], src = body[1], seq = body[2], type = body[3];
+  if (dst != address && dst != 0) return;
+  uint8_t status = ST_OK;
+  int len = dispatch(type, body + 4, n - 4, tUs, &status);
+  if (dst == 0 || len < 0) return;  // broadcasts are never answered
+  out_[0] = status;
+  size_t w = frameEncode(src, address, seq, (uint8_t)(type | M_REPLY), out_, (size_t)len + 1, wire_);
+  hal_.send(wire_, w);
+}
+
+int Node::json(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf((char *)out_ + 1, MAX_PAYLOAD, fmt, ap);
+  va_end(ap);
+  return n < 0 ? 0 : (n >= MAX_PAYLOAD ? MAX_PAYLOAD - 1 : n);
+}
+
+static int fail(uint8_t *status, uint8_t code, uint8_t *out, const char *text) {
+  *status = code;
+  size_t n = strlen(text);
+  memcpy(out + 1, text, n);
+  return (int)n;
+}
+
+int Node::findStream(const char *device) {
+  for (int i = 0; i < hal_.streamCount(); i++)
+    if (strcmp(hal_.stream(i).device, device) == 0) return i;
+  return -1;
+}
+
+// ---- messages ------------------------------------------------------------------------------------
+
+int Node::dispatch(uint8_t type, const uint8_t *p, int n, uint64_t tUs, uint8_t *status) {
+  const char *js = (const char *)p, *jsEnd = js + n;
+  char text[96];
+  switch (type) {
+    case M_PING:
+      memcpy(out_ + 1, p, (size_t)n);
+      return n;
+
+    case M_IDENT:
+      if (configSha_[0])
+        return json("{\"name\":\"%s\",\"firmware\":\"%s\",\"board\":\"%s\",\"config_sha256\":\"%s\"}", name, FIRMWARE,
+                    hal_.board(), configSha_);
+      return json("{\"name\":\"%s\",\"firmware\":\"%s\",\"board\":\"%s\",\"config_sha256\":null}", name, FIRMWARE,
+                  hal_.board());
+
+    case M_STATUS:
+      return json("{\"state\":\"%s\",\"run_id\":%s%s%s,\"local_us\":%llu,\"storage_free\":%llu,"
+                  "\"dropped_samples\":%lu,\"time_pairs\":%d,\"frame_errors\":%lu,\"io_errors\":%lu,"
+                  "\"start_unsynced\":%s,\"streams\":%d}",
+                  state(), runId_[0] ? "\"" : "", runId_[0] ? runId_ : "null", runId_[0] ? "\"" : "",
+                  (unsigned long long)hal_.micros64(), (unsigned long long)hal_.storageFree(),
+                  (unsigned long)dropped_, pairCount_, (unsigned long)frameErrors_, (unsigned long)ioErrors_,
+                  startUnsynced_ ? "true" : "false", hal_.streamCount());
+
+    case M_TIME_SYNC:
+      if (n >= 2) { latchId_ = get16(p); latchUs_ = tUs; latched_ = true; }
+      return -1;
+
+    case M_TIME_FOLLOWUP:
+      if (n >= 10 && latched_ && get16(p) == latchId_) {
+        pairs_[pairNext_] = {latchUs_, get64(p + 2), latchId_};
+        pairNext_ = (pairNext_ + 1) % PAIRS;
+        if (pairCount_ < PAIRS) pairCount_++;
+        if (pairsUnwritten_ < PAIRS) pairsUnwritten_++;
+        latched_ = false;
+      }
+      return -1;
+
+    case M_TIME_REPORT: {
+      int o = snprintf((char *)out_ + 1, MAX_PAYLOAD, "{\"pairs\":[");
+      int count = pairCount_ < 8 ? pairCount_ : 8;
+      for (int k = count; k > 0; k--) {
+        const Pair &pr = pairs_[(pairNext_ - k + PAIRS) % PAIRS];
+        o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "%s[%llu,%llu]", k == count ? "" : ",",
+                      (unsigned long long)pr.localUs, (unsigned long long)pr.utcNs);
+      }
+      o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "]}");
+      return o;
+    }
+
+    case M_CONFIG_PUT: {
+      if (n < 4) return fail(status, ST_BAD_ARGUMENT, out_, "short");
+      uint32_t offset = get32(p);
+      if (offset == 0) configLen_ = 0;
+      if (offset != configLen_) return fail(status, ST_BAD_ARGUMENT, out_, "offset");
+      if (configLen_ + (size_t)(n - 4) > CONFIG_CAP) return fail(status, ST_BAD_ARGUMENT, out_, "too large");
+      memcpy(config_ + configLen_, p + 4, (size_t)(n - 4));
+      configLen_ += (size_t)(n - 4);
+      return 0;
+    }
+
+    case M_CONFIG_COMMIT: {
+      if (run_ != R_IDLE) return fail(status, ST_BUSY, out_, "running");
+      uint8_t digest[32];
+      Sha256 sha;
+      sha.update((const uint8_t *)config_, configLen_);
+      sha.finish(digest);
+      if (n != 32 || memcmp(digest, p, 32) != 0) return fail(status, ST_BAD_ARGUMENT, out_, "hash differs");
+      hal_.fileDelete("node.json");
+      bool ok = hal_.fileCreate("node.json") && hal_.fileAppend((const uint8_t *)config_, (uint32_t)configLen_);
+      ok = hal_.fileClose() && ok;
+      if (!ok) { ioErrors_++; return fail(status, ST_IO_ERROR, out_, "could not store node.json"); }
+      loadConfig(config_, configLen_);
+      return 0;
+    }
+
+    case M_CONFIG_HASH:
+      return configSha_[0] ? json("{\"sha256\":\"%s\"}", configSha_) : json("{\"sha256\":null}");
+
+    case M_ARM: {
+      if (run_ != R_IDLE) return fail(status, ST_BUSY, out_, "already armed or running");
+      if (!jsonGetStr(js, jsEnd, "run_id", runId_, sizeof(runId_))) return fail(status, ST_BAD_ARGUMENT, out_, "run_id");
+      startUtcNs_ = (uint64_t)jsonGetNum(js, jsEnd, "start_utc_ns", 0);
+      startUnsynced_ = !(startUtcNs_ && utcToLocal(startUtcNs_, &startLocalUs_));
+      if (startUnsynced_) startLocalUs_ = hal_.micros64();  // no time marks yet: start now and say so in M_STATUS
+      stopLocalUs_ = 0;
+      run_ = R_ARMED;
+      return 0;
+    }
+
+    case M_STOP: {
+      uint64_t stopUtc = (uint64_t)jsonGetNum(js, jsEnd, "stop_utc_ns", 0), local = 0;
+      if (run_ == R_RUNNING && stopUtc && utcToLocal(stopUtc, &local) && local > hal_.micros64()) {
+        stopLocalUs_ = local;
+        return 0;
+      }
+      if (run_ == R_RUNNING) endRun();
+      run_ = R_IDLE;
+      return 0;
+    }
+
+    case M_SELFTEST: {
+      if (run_ == R_RUNNING) return fail(status, ST_BUSY, out_, "running");
+      if (!jsonGetStr(js, jsEnd, "test", text, sizeof(text))) return fail(status, ST_BAD_ARGUMENT, out_, "test");
+      if (strcmp(text, "bus_speed") == 0) return busSpeed();
+      if (!hal_.selftest(text, js, jsEnd, (char *)out_ + 1, MAX_PAYLOAD)) return fail(status, ST_BAD_ARGUMENT, out_, "unknown test");
+      return (int)strlen((char *)out_ + 1);
+    }
+
+    case M_CAPTURE: {
+      if (run_ != R_IDLE) return fail(status, ST_BUSY, out_, "running");
+      if (!jsonGetStr(js, jsEnd, "device", text, sizeof(text))) return fail(status, ST_BAD_ARGUMENT, out_, "device");
+      if (findStream(text) < 0) return fail(status, ST_NOT_FOUND, out_, text);
+      int r = capture(text, (uint32_t)jsonGetNum(js, jsEnd, "duration_ms", 1000));
+      if (r < 0) { ioErrors_++; return fail(status, ST_IO_ERROR, out_, "capture file"); }
+      return r;
+    }
+
+    case M_PEEK: {
+      if (!jsonGetStr(js, jsEnd, "device", text, sizeof(text))) return fail(status, ST_BAD_ARGUMENT, out_, "device");
+      if (findStream(text) < 0) return fail(status, ST_NOT_FOUND, out_, text);
+      return peek(text);
+    }
+
+    case M_FILE_LIST: {
+      int start = (int)jsonGetNum(js, jsEnd, "start", 0);
+      int o = snprintf((char *)out_ + 1, MAX_PAYLOAD, "{\"files\":[");
+      char fname[80];
+      uint32_t size;
+      int k = 0;
+      for (; k < 8 && hal_.fileAt(start + k, fname, sizeof(fname), &size); k++)
+        o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "%s{\"name\":\"%s\",\"size\":%lu}", k ? "," : "",
+                      fname, (unsigned long)size);
+      bool more = k == 8 && hal_.fileAt(start + 8, fname, sizeof(fname), &size);
+      o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "],\"more\":%s}", more ? "true" : "false");
+      return o;
+    }
+
+    case M_FILE_INFO: {
+      size_t len = (size_t)n < sizeof(text) - 1 ? (size_t)n : sizeof(text) - 1;
+      memcpy(text, p, len);
+      text[len] = 0;
+      uint32_t size;
+      if (!hal_.fileSize(text, &size)) return fail(status, ST_NOT_FOUND, out_, text);
+      if (size > 8u * 1024 * 1024) return json("{\"size\":%lu,\"crc32\":null}", (unsigned long)size);  // too slow to sum here
+      uint32_t crc = 0;
+      for (uint32_t off = 0; off < size;) {
+        int got = hal_.fileRead(text, off, block_, BLOCK_BYTES);
+        if (got <= 0) { ioErrors_++; return fail(status, ST_IO_ERROR, out_, "read"); }
+        crc = crc32(block_, (size_t)got, crc);
+        off += (uint32_t)got;
+      }
+      return json("{\"size\":%lu,\"crc32\":%lu}", (unsigned long)size, (unsigned long)crc);
+    }
+
+    case M_FILE_READ: {
+      if (n < 7) return fail(status, ST_BAD_ARGUMENT, out_, "short");
+      uint32_t offset = get32(p);
+      int want = get16(p + 4);
+      if (want > 1000) want = 1000;
+      size_t len = (size_t)(n - 6) < sizeof(text) - 1 ? (size_t)(n - 6) : sizeof(text) - 1;
+      memcpy(text, p + 6, len);
+      text[len] = 0;
+      uint32_t size;
+      if (!hal_.fileSize(text, &size)) return fail(status, ST_NOT_FOUND, out_, text);
+      int got = offset >= size ? 0 : hal_.fileRead(text, offset, out_ + 1, want);
+      if (got < 0) { ioErrors_++; return fail(status, ST_IO_ERROR, out_, "read"); }
+      return got;
+    }
+
+    case M_FILE_DELETE: {
+      if (run_ != R_IDLE) return fail(status, ST_BUSY, out_, "running");
+      size_t len = (size_t)n < sizeof(text) - 1 ? (size_t)n : sizeof(text) - 1;
+      memcpy(text, p, len);
+      text[len] = 0;
+      if (!hal_.fileDelete(text)) return fail(status, ST_NOT_FOUND, out_, text);
+      return 0;
+    }
+  }
+  *status = ST_UNKNOWN_COMMAND;
+  return 0;
+}
+
+// ---- configuration ---------------------------------------------------------------------------------
+
+void Node::loadConfig(const char *text, size_t n) {
+  if (text != config_) {
+    if (n > CONFIG_CAP) return;
+    memcpy(config_, text, n);
+    configLen_ = n;
+  }
+  uint8_t digest[32];
+  Sha256 sha;
+  sha.update((const uint8_t *)config_, configLen_);
+  sha.finish(digest);
+  for (int i = 0; i < 32; i++) snprintf(configSha_ + 2 * i, 3, "%02x", digest[i]);
+  hal_.applyConfig(config_, configLen_);
+  memset(peek_, 0, sizeof(peek_));
+}
+
+// ---- time ----------------------------------------------------------------------------------------------
+
+// Node-clock time of a UTC instant, from the newest time mark and, when there are two or more, the rate
+// between the oldest and newest kept marks.
+bool Node::utcToLocal(uint64_t utcNs, uint64_t *localUs) {
+  if (pairCount_ == 0) return false;
+  const Pair &last = pairs_[(pairNext_ - 1 + PAIRS) % PAIRS];
+  double usPerNs = 1e-3;
+  if (pairCount_ >= 2) {
+    const Pair &first = pairs_[(pairNext_ - pairCount_ + PAIRS) % PAIRS];
+    double dUtc = (double)(int64_t)(last.utcNs - first.utcNs), dLocal = (double)(int64_t)(last.localUs - first.localUs);
+    if (dUtc > 1e9 && dLocal > 0) usPerNs = dLocal / dUtc;  // need a second or more between them
+  }
+  double delta = (double)(int64_t)(utcNs - last.utcNs) * usPerNs;
+  double t = (double)last.localUs + delta;
+  if (t < 0) return false;
+  *localUs = (uint64_t)t;
+  return true;
+}
+
+// ---- run files (format: host/rigkit/runfile.py) ----------------------------------------------------------
+
+bool Node::writeBlock(uint8_t type, uint8_t stream, uint64_t tUs, uint32_t seq, uint16_t flags, const uint8_t *payload,
+                      uint32_t n) {
+  uint8_t head[24], tail[4];
+  head[0] = 'B'; head[1] = 'K'; head[2] = type; head[3] = stream;
+  put32(head + 4, n);
+  put64(head + 8, tUs);
+  put32(head + 16, seq);
+  put16(head + 20, flags);
+  put16(head + 22, crc16(head, 22));
+  put32(tail, crc32(payload, n));
+  bool ok = hal_.fileAppend(head, 24) && (n == 0 || hal_.fileAppend(payload, n)) && hal_.fileAppend(tail, 4);
+  if (!ok) { ioErrors_++; return false; }
+  partWritten_ += 28 + n;
+  blocks_++;
+  return true;
+}
+
+bool Node::openPart() {
+  char fname[96];
+  snprintf(fname, sizeof(fname), "run_%s_p%03lu.rkr", runId_, (unsigned long)partIndex_);
+  hal_.fileDelete(fname);
+  if (!hal_.fileCreate(fname)) return false;
+  static char head[2048];
+  int o = snprintf(head, sizeof(head),
+                   "{\"node\":\"%s\",\"run_id\":\"%s\",\"config_sha256\":%s%s%s,\"start_utc_ns\":%llu,"
+                   "\"start_local_us\":%llu,\"start_unsynced\":%s,\"part\":%lu,\"clock\":\"local_us\","
+                   "\"firmware\":\"%s\",\"streams\":[",
+                   name, runId_, configSha_[0] ? "\"" : "", configSha_[0] ? configSha_ : "null",
+                   configSha_[0] ? "\"" : "", (unsigned long long)startUtcNs_, (unsigned long long)startLocalUs_,
+                   startUnsynced_ ? "true" : "false", (unsigned long)partIndex_, FIRMWARE);
+  for (int i = 0; i < hal_.streamCount() && i < MAX_STREAMS; i++) {
+    const StreamInfo &s = hal_.stream(i);
+    o += snprintf(head + o, sizeof(head) - (size_t)o,
+                  "%s{\"device\":\"%s\",\"dtype\":\"%s\",\"channels\":%s,\"rate_hz\":%.4f,\"scale\":%.9g,\"unit\":\"%s\"}",
+                  i ? "," : "", s.device, s.dtype, s.channels, (double)s.rateHz, s.scale, s.unit);
+    if (o >= (int)sizeof(head) - 8) return false;
+  }
+  o += snprintf(head + o, sizeof(head) - (size_t)o, "]}");
+  uint8_t pre[8] = {'R', 'K', 'R', '1', 1, 0, 0, 0};
+  put16(pre + 6, (uint16_t)o);
+  partWritten_ = 8 + (uint32_t)o;
+  return hal_.fileAppend(pre, 8) && hal_.fileAppend((const uint8_t *)head, (uint32_t)o);
+}
+
+void Node::closePart(bool last) {
+  char end[256];
+  int o = snprintf(end, sizeof(end), "{\"blocks\":%lu,\"dropped_samples\":%lu,\"last_part\":%s,\"samples\":[",
+                   (unsigned long)blocks_, (unsigned long)dropped_, last ? "true" : "false");
+  for (int i = 0; i < hal_.streamCount() && i < MAX_STREAMS; i++)
+    o += snprintf(end + o, sizeof(end) - (size_t)o, "%s%llu", i ? "," : "", (unsigned long long)samples_[i]);
+  o += snprintf(end + o, sizeof(end) - (size_t)o, "]}");
+  writeBlock(4, 0, hal_.micros64(), 0, 0, (const uint8_t *)end, (uint32_t)o);
+  if (!hal_.fileClose()) ioErrors_++;
+}
+
+void Node::beginRun() {
+  partIndex_ = 0;
+  blocks_ = 0;
+  dropped_ = 0;
+  memset(seq_, 0, sizeof(seq_));
+  memset(samples_, 0, sizeof(samples_));
+  if (!openPart()) { ioErrors_++; hal_.fileClose(); run_ = R_FAULT; return; }
+  // Start with every time mark held, so a short run still has pairs for the clock fit.
+  pairsUnwritten_ = pairCount_;
+  for (int i = 0; i < hal_.streamCount() && i < MAX_STREAMS; i++)
+    if (!hal_.streamStart(i)) {
+      char msg[80];
+      int o = snprintf(msg, sizeof(msg), "{\"error\":\"stream did not start\",\"device\":\"%s\"}", hal_.stream(i).device);
+      writeBlock(3, 0, hal_.micros64(), 0, 0, (const uint8_t *)msg, (uint32_t)o);
+    }
+  run_ = R_RUNNING;
+}
+
+void Node::endRun() {
+  logStreams();
+  for (int i = 0; i < hal_.streamCount() && i < MAX_STREAMS; i++) hal_.streamStop(i);
+  closePart(true);
+  run_ = R_IDLE;
+  stopLocalUs_ = 0;
+}
+
+void Node::logStreams() {
+  while (pairsUnwritten_ > 0) {
+    const Pair &pr = pairs_[(pairNext_ - pairsUnwritten_ + PAIRS) % PAIRS];
+    uint8_t pl[10];
+    put64(pl, pr.utcNs);
+    put16(pl + 8, pr.id);
+    writeBlock(2, 0, pr.localUs, 0, 0, pl, 10);
+    pairsUnwritten_--;
+  }
+  for (int i = 0; i < hal_.streamCount() && i < MAX_STREAMS; i++) {
+    const StreamInfo &s = hal_.stream(i);
+    for (int pass = 0; pass < 4; pass++) {  // bounded, so one busy stream cannot starve the bus
+      uint64_t t0 = 0;
+      uint16_t flags = 0;
+      int n = hal_.streamRead(i, block_, BLOCK_BYTES / s.sampleBytes, &t0, &flags);
+      if (n <= 0) break;
+      if (flags & FLAG_LOST) dropped_++;
+      stats(i, block_, n);
+      if (!writeBlock(1, (uint8_t)i, t0, seq_[i]++, flags, block_, (uint32_t)n * s.sampleBytes)) { faultRun(); return; }
+      samples_[i] += (uint32_t)n;
+    }
+  }
+  if (partWritten_ >= partBytes) {
+    closePart(false);
+    partIndex_++;
+    if (!openPart()) { ioErrors_++; faultRun(); }
+  }
+}
+
+// A write failed (card full, card removed): stop sampling and keep what is on the card.
+void Node::faultRun() {
+  for (int i = 0; i < hal_.streamCount() && i < MAX_STREAMS; i++) hal_.streamStop(i);
+  hal_.fileClose();
+  run_ = R_FAULT;
+}
+
+// ---- captures and statistics ----------------------------------------------------------------------------
+
+static double sampleValue(const StreamInfo &s, const uint8_t *p) {
+  if (s.dtype[0] == 'f') { float v; memcpy(&v, p, 4); return v; }
+  if (strcmp(s.dtype, "int32") == 0) { int32_t v; memcpy(&v, p, 4); return v; }
+  int16_t v;
+  memcpy(&v, p, 2);
+  return v;
+}
+
+void Node::stats(int si, const uint8_t *data, int nSamples) {
+  const StreamInfo &s = hal_.stream(si);
+  Peek &pk = peek_[si];
+  int ch = s.nChannels > 8 ? 8 : s.nChannels, width = s.sampleBytes / s.nChannels;
+  double sum[8] = {0}, sq[8] = {0};
+  for (int c = 0; c < ch; c++) { pk.mn[c] = 1e300; pk.mx[c] = -1e300; }
+  for (int k = 0; k < nSamples; k++)
+    for (int c = 0; c < ch; c++) {
+      double v = sampleValue(s, data + (size_t)k * s.sampleBytes + (size_t)c * width) * s.scale;
+      sum[c] += v; sq[c] += v * v;
+      if (v < pk.mn[c]) pk.mn[c] = v;
+      if (v > pk.mx[c]) pk.mx[c] = v;
+    }
+  for (int c = 0; c < ch; c++) {
+    pk.mean[c] = sum[c] / nSamples;
+    double var = sq[c] / nSamples - pk.mean[c] * pk.mean[c];
+    pk.rms[c] = var > 0 ? sqrt(var) : 0;
+  }
+  pk.n = (uint32_t)nSamples;
+  pk.valid = true;
+}
+
+int Node::peek(const char *device) {
+  int si = findStream(device);
+  const StreamInfo &s = hal_.stream(si);
+  if (run_ != R_RUNNING) {  // idle: sample for a quarter second
+    if (!hal_.streamStart(si)) return json("{\"error\":\"stream did not start\"}");
+    int have = 0, maxS = BLOCK_BYTES / s.sampleBytes, want = (int)(s.rateHz * 0.25f);
+    if (want < 1) want = 1;
+    if (want > maxS) want = maxS;
+    uint64_t t0, until = hal_.micros64() + 1500000;
+    uint16_t flags;
+    while (have < want && hal_.micros64() < until) {
+      int n = hal_.streamRead(si, block_ + (size_t)have * s.sampleBytes, want - have, &t0, &flags);
+      if (n > 0) have += n; else hal_.idle();
+    }
+    hal_.streamStop(si);
+    if (have > 0) stats(si, block_, have); else peek_[si].valid = false;
+  }
+  const Peek &pk = peek_[si];
+  int ch = s.nChannels > 8 ? 8 : s.nChannels;
+  int o = snprintf((char *)out_ + 1, MAX_PAYLOAD, "{\"rate_hz\":%.4f,\"n\":%lu,\"unit\":\"%s\",\"channels\":%s",
+                   (double)s.rateHz, (unsigned long)(pk.valid ? pk.n : 0), s.unit, s.channels);
+  const char *names[4] = {"mean", "rms", "min", "max"};
+  const double *vals[4] = {pk.mean, pk.rms, pk.mn, pk.mx};
+  for (int q = 0; q < 4; q++) {
+    o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), ",\"%s\":[", names[q]);
+    for (int c = 0; c < ch; c++)
+      o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "%s%.6g", c ? "," : "", pk.valid ? vals[q][c] : 0.0);
+    o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "]");
+  }
+  o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "}");
+  return o;
+}
+
+// Self-test "bus_speed": run every stream alone for half a second and report the samples per second
+// that arrive, and how many reads were flagged as lost or failed.
+int Node::busSpeed() {
+  int o = snprintf((char *)out_ + 1, MAX_PAYLOAD, "{\"test\":\"bus_speed\",\"reads_per_s\":{");
+  uint32_t errors = 0;
+  for (int i = 0; i < hal_.streamCount() && i < MAX_STREAMS; i++) {
+    const StreamInfo &s = hal_.stream(i);
+    uint32_t count = 0;
+    if (hal_.streamStart(i)) {
+      uint64_t t0 = hal_.micros64(), tFirst;
+      uint16_t flags;
+      while (hal_.micros64() - t0 < 500000) {
+        int n = hal_.streamRead(i, block_, BLOCK_BYTES / s.sampleBytes, &tFirst, &flags);
+        if (n > 0) { count += (uint32_t)n; if (flags) errors++; } else hal_.idle();
+      }
+      hal_.streamStop(i);
+    } else {
+      errors++;
+    }
+    o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "%s\"%s\":%lu", i ? "," : "", s.device,
+                  (unsigned long)count * 2);
+  }
+  o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "},\"errors\":%lu}", (unsigned long)errors);
+  return o;
+}
+
+// Capture file format: host/rigkit/capture.py.
+int Node::capture(const char *device, uint32_t durationMs) {
+  int si = findStream(device);
+  const StreamInfo &s = hal_.stream(si);
+  if (durationMs > 30000) durationMs = 30000;
+  char fname[64];
+  snprintf(fname, sizeof(fname), "cap_%s.rkc", device);
+  hal_.fileDelete(fname);
+  if (!hal_.fileCreate(fname)) return -1;
+  if (!hal_.streamStart(si)) { hal_.fileClose(); return -1; }
+  char head[384];
+  int o = snprintf(head, sizeof(head),
+                   "{\"device\":\"%s\",\"rate_hz\":%.4f,\"channels\":%s,\"dtype\":\"%s\",\"scale\":%.9g,"
+                   "\"unit\":\"%s\",\"t0_local_us\":%llu,\"node\":\"%s\"}",
+                   s.device, (double)s.rateHz, s.channels, s.dtype, s.scale, s.unit,
+                   (unsigned long long)hal_.micros64(), name);
+  uint8_t pre[6] = {'R', 'K', 'C', '1', 0, 0};
+  put16(pre + 4, (uint16_t)o);
+  bool ok = hal_.fileAppend(pre, 6) && hal_.fileAppend((const uint8_t *)head, (uint32_t)o);
+  uint32_t want = (uint32_t)((double)s.rateHz * durationMs / 1000.0 + 0.5), have = 0, size = 6 + (uint32_t)o;
+  if (want < 1) want = 1;
+  uint64_t until = hal_.micros64() + (uint64_t)durationMs * 1000 + 2000000;
+  while (ok && have < want && hal_.micros64() < until) {
+    uint64_t t0;
+    uint16_t flags;
+    uint32_t room = want - have, maxS = BLOCK_BYTES / s.sampleBytes;
+    int n = hal_.streamRead(si, block_, (int)(room < maxS ? room : maxS), &t0, &flags);
+    if (n > 0) {
+      ok = hal_.fileAppend(block_, (uint32_t)n * s.sampleBytes);
+      have += (uint32_t)n;
+      size += (uint32_t)n * s.sampleBytes;
+    } else {
+      hal_.idle();
+    }
+  }
+  hal_.streamStop(si);
+  ok = hal_.fileClose() && ok;
+  if (!ok) return -1;
+  return json("{\"file\":\"%s\",\"size\":%lu,\"samples\":%lu}", fname, (unsigned long)size, (unsigned long)have);
+}
+
+}  // namespace rk

@@ -1,0 +1,31 @@
+# Host software
+
+Python for the computers around the test rig. Design: [docs/design/orchestration.md](../docs/design/orchestration.md).
+
+| Folder | Content |
+| --- | --- |
+| `rigkit/` | Package with no experiment-specific code: configuration, wiring drawings, control-bus protocol and nodes, run files, storage and time calculations, calibration, camera checks, coordinate frames and placement, run-condition log, burst load, Windows diagnostics, sessions |
+| `rigkit/library/` | Board pin maps and part definitions as JSON |
+| `laptop/orchestration.ipynb` | The notebook for the orchestration laptop |
+| `laptop/configs/` | Experiment configurations; `bench_example.json` is the bench wiring from `docs/bringup/` |
+| `pi/` | Raspberry Pi service: bus master, time marks, TCP door for the laptop, DS18B20 and GPS logging |
+| `testpc/` | Test PC agent: burst load, external workloads, Windows diagnostics |
+| `tests/` | Tests for `rigkit`, and for the Teensy firmware's node code built for the PC |
+
+## Use on the orchestration laptop (WinPython 3.12, Windows 10 or 11)
+
+1. While the laptop still has internet, open the WinPython Command Prompt and run `pip install -r host\requirements.txt`. WinPython already carries most of these.
+2. Start Jupyter Notebook from WinPython and open `host/laptop/orchestration.ipynb`.
+3. Run the cells from the top. With `SIMULATE = True` everything runs without hardware against simulated nodes.
+
+The notebook finds `rigkit` by its folder, so nothing needs installing. To use `rigkit` from another project, run `pip install -e host` or copy the `rigkit` folder.
+
+## Tests
+
+```
+python -m pytest host/tests -q
+```
+
+The firmware tests build `firmware/teensy/rig_node/host_test/emulator.cpp` with `g++` and are skipped where it is missing.
+
+Prepared with assistance from AI.

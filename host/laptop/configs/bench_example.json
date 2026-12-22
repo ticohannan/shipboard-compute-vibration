@@ -1,0 +1,720 @@
+{
+  "schema": "rigkit.experiment/1",
+  "experiment": {
+    "name": "bench_example",
+    "description": "Bench wiring as documented in docs/bringup on 2026-12-21. Values marked 'assumed' are not decided or not measured yet.",
+    "planned_duration_s": 7200,
+    "operator": "",
+    "parent": null
+  },
+  "nodes": {
+    "laptop": {
+      "board": "generic_pc",
+      "label": "Orchestration laptop",
+      "role": "Runs the notebook: configuration, tests, start and stop, review",
+      "storage": {
+        "medium": "SSD",
+        "free_bytes": null
+      }
+    },
+    "test_pc": {
+      "board": "generic_pc",
+      "label": "Test PC",
+      "role": "Unit under test: runs CPU, GPU and memory load programs and logs their errors",
+      "workloads": {
+        "burst_cpu": {
+          "type": "burst",
+          "spec": {
+            "limits": {
+              "cpu": 16
+            },
+            "timeout_s": 60,
+            "seed": 1,
+            "mix": [
+              {
+                "kernel": "cpu_int_matmul",
+                "weight": 3,
+                "n": 512,
+                "rounds": 6
+              },
+              {
+                "kernel": "cpu_float_matmul",
+                "weight": 2,
+                "n": 1024,
+                "rounds": 4
+              },
+              {
+                "kernel": "cpu_hash",
+                "weight": 1,
+                "size_mb": 64,
+                "rounds": 8
+              }
+            ]
+          }
+        },
+        "burst_ram": {
+          "type": "burst",
+          "spec": {
+            "limits": {
+              "ram": 4
+            },
+            "timeout_s": 120,
+            "seed": 1,
+            "mix": [
+              {
+                "kernel": "ram_pattern",
+                "weight": 1,
+                "size_mb": 8192,
+                "hold_s": 2.0
+              }
+            ]
+          }
+        },
+        "burst_gpu": {
+          "type": "burst",
+          "spec": {
+            "limits": {
+              "gpu": 2
+            },
+            "timeout_s": 120,
+            "seed": 1,
+            "mix": [
+              {
+                "kernel": "gpu_int_matmul",
+                "weight": 3,
+                "n": 2048,
+                "rounds": 8
+              },
+              {
+                "kernel": "gpu_float_matmul",
+                "weight": 2,
+                "n": 4096,
+                "rounds": 4
+              },
+              {
+                "kernel": "gpu_vram_pattern",
+                "weight": 1,
+                "size_mb": 8192,
+                "hold_s": 1.0
+              }
+            ]
+          }
+        },
+        "burst_mixed": {
+          "type": "burst",
+          "spec": {
+            "limits": {
+              "cpu": 8,
+              "ram": 2,
+              "gpu": 1
+            },
+            "timeout_s": 120,
+            "seed": 1,
+            "mix": [
+              {
+                "kernel": "cpu_int_matmul",
+                "weight": 3,
+                "n": 512,
+                "rounds": 6
+              },
+              {
+                "kernel": "cpu_float_matmul",
+                "weight": 2,
+                "n": 1024,
+                "rounds": 4
+              },
+              {
+                "kernel": "ram_pattern",
+                "weight": 1,
+                "size_mb": 8192,
+                "hold_s": 2.0
+              },
+              {
+                "kernel": "gpu_int_matmul",
+                "weight": 2,
+                "n": 2048,
+                "rounds": 8
+              },
+              {
+                "kernel": "gpu_vram_pattern",
+                "weight": 1,
+                "size_mb": 8192,
+                "hold_s": 1.0
+              }
+            ]
+          }
+        },
+        "client_model": {
+          "type": "external",
+          "spec": {
+            "command": null,
+            "cwd": null,
+            "process_name": null,
+            "health_url": null,
+            "start_timeout_s": 120,
+            "restart": false,
+            "watch_s": 5,
+            "probe": null
+          },
+          "basis": "not decided: fill in the client's start command, or the process name or health URL to look for, and a fixed request for the probe"
+        }
+      },
+      "agent": {
+        "port": 5486,
+        "token": null,
+        "root": "D:\\rig_runs",
+        "basis": "assumed: port and folder; set a token on the rig, not in this file"
+      },
+      "workloads_basis": "assumed: job sizes and limits are for a PC with 16 cores, 64 GB of memory and a GPU with 48 GB; set them from the real machine"
+    },
+    "pi": {
+      "board": "rpi5",
+      "label": "Raspberry Pi 5",
+      "role": "GPS time source, NTP server, RS485 bus master, slow sensors",
+      "storage": {
+        "medium": "microSD",
+        "free_bytes": null
+      }
+    },
+    "teensy_a": {
+      "board": "teensy41",
+      "label": "Teensy A",
+      "role": "Vibration logger: three IIS3DWB at 26.7 kHz",
+      "storage": {
+        "medium": "microSD",
+        "free_bytes": null,
+        "write_bytes_per_s": 21000000,
+        "basis": "write speed measured 2026-12-21, docs/bringup/microsd-teensy41.md; card size not recorded"
+      }
+    },
+    "teensy_b": {
+      "board": "teensy41",
+      "label": "Teensy B",
+      "role": "Tilt, sound and power logger",
+      "storage": {
+        "medium": "microSD",
+        "free_bytes": null,
+        "write_bytes_per_s": 21000000,
+        "basis": "write speed measured 2026-12-21 on the other board; card size not recorded"
+      }
+    }
+  },
+  "links": {
+    "lan": {
+      "type": "ethernet",
+      "label": "Ethernet LAN (static addresses, no internet)",
+      "basis": "assumed: addresses are placeholders",
+      "stations": [
+        {
+          "node": "laptop",
+          "ip": "192.168.50.20"
+        },
+        {
+          "node": "test_pc",
+          "ip": "192.168.50.30"
+        },
+        {
+          "node": "pi",
+          "ip": "192.168.50.10"
+        }
+      ]
+    },
+    "rs485": {
+      "type": "rs485",
+      "label": "RS485 control bus",
+      "baud": 115200,
+      "basis": "115,200 baud planned (docs/hardware/xy-485.md); which stations sit at the cable ends is assumed",
+      "stations": [
+        {
+          "node": "pi",
+          "address": 1,
+          "port": "uart0",
+          "transceiver": "Waveshare isolated RS485 HAT",
+          "termination": true,
+          "basis": "assumed"
+        },
+        {
+          "node": "teensy_a",
+          "address": 2,
+          "port": "Serial1",
+          "transceiver": "Waveshare TTL TO RS485 (B)",
+          "termination": false,
+          "basis": "Serial1 as in docs/hardware/xy-485.md"
+        },
+        {
+          "node": "teensy_b",
+          "address": 3,
+          "port": "Serial1",
+          "transceiver": "Waveshare TTL TO RS485 (B)",
+          "termination": false,
+          "basis": "Serial1 as in docs/hardware/xy-485.md"
+        },
+        {
+          "node": "laptop",
+          "address": 16,
+          "port": "COM3",
+          "transceiver": "USB-to-UART adapter with TTL-to-RS485 module",
+          "termination": true,
+          "basis": "assumed: COM port number"
+        }
+      ]
+    }
+  },
+  "buses": {
+    "a_spi": {
+      "node": "teensy_a",
+      "type": "spi",
+      "port": "SPI",
+      "clock_hz": 10000000,
+      "label": "SPI, 10 MHz"
+    },
+    "b_i2c0": {
+      "node": "teensy_b",
+      "type": "i2c",
+      "port": "Wire",
+      "clock_hz": 400000,
+      "label": "I2C Wire, 400 kHz"
+    },
+    "b_i2c1": {
+      "node": "teensy_b",
+      "type": "i2c",
+      "port": "Wire1",
+      "clock_hz": 400000,
+      "label": "I2C Wire1, 400 kHz"
+    },
+    "b_i2c2": {
+      "node": "teensy_b",
+      "type": "i2c",
+      "port": "Wire2",
+      "clock_hz": 400000,
+      "label": "I2C Wire2, 400 kHz"
+    },
+    "b_i2s": {
+      "node": "teensy_b",
+      "type": "i2s",
+      "port": "I2S1",
+      "sample_rate_hz": 44100,
+      "label": "I2S1, 44.1 kHz"
+    },
+    "pi_w1": {
+      "node": "pi",
+      "type": "onewire",
+      "pins": {
+        "data": "GPIO4"
+      },
+      "label": "1-Wire",
+      "basis": "assumed: GPIO4"
+    },
+    "pi_gps": {
+      "node": "pi",
+      "type": "uart",
+      "port": "uart4",
+      "baud": 9600,
+      "label": "UART4, 9600 baud",
+      "basis": "assumed: UART4 keeps UART0 free for the RS485 HAT"
+    },
+    "laptop_usb": {
+      "node": "laptop",
+      "type": "usb",
+      "port": "USB",
+      "label": "USB",
+      "basis": "assumed: which computer the cameras plug into"
+    }
+  },
+  "devices": {
+    "acc_case_base": {
+      "part": "iis3dwb",
+      "bus": "a_spi",
+      "pins": {
+        "cs": "10"
+      },
+      "location": "case base",
+      "settings": {
+        "full_scale_g": 4
+      },
+      "calibration": {
+        "offset_g": null,
+        "sensitivity": null,
+        "basis": "not calibrated"
+      },
+      "basis": "docs/bringup/iis3dwb-x3-teensy41.md",
+      "mount": {
+        "frame": "case",
+        "on": "case floor",
+        "position_m": [
+          0.2,
+          0.11,
+          0.02
+        ],
+        "axes": {
+          "x": "+x",
+          "y": "+y",
+          "z": "+z"
+        },
+        "basis": "example value, not measured"
+      }
+    },
+    "acc_motherboard": {
+      "part": "iis3dwb",
+      "bus": "a_spi",
+      "pins": {
+        "cs": "9"
+      },
+      "location": "motherboard near the PCIe slot",
+      "settings": {
+        "full_scale_g": 4
+      },
+      "calibration": {
+        "offset_g": null,
+        "sensitivity": null,
+        "basis": "not calibrated"
+      },
+      "basis": "docs/bringup/iis3dwb-x3-teensy41.md",
+      "mount": {
+        "frame": "case",
+        "on": "motherboard near the PCIe slot",
+        "position_m": [
+          0.22,
+          0.03,
+          0.2
+        ],
+        "axes": {
+          "x": "+x",
+          "y": "+z",
+          "z": "-y"
+        },
+        "basis": "example value, not measured"
+      }
+    },
+    "acc_gpu_end": {
+      "part": "iis3dwb",
+      "bus": "a_spi",
+      "pins": {
+        "cs": "6"
+      },
+      "location": "free end of the GPU card",
+      "settings": {
+        "full_scale_g": 4
+      },
+      "calibration": {
+        "offset_g": null,
+        "sensitivity": null,
+        "basis": "not calibrated"
+      },
+      "basis": "docs/bringup/iis3dwb-x3-teensy41.md",
+      "mount": {
+        "frame": "case",
+        "on": "free end of the GPU card",
+        "position_m": [
+          0.36,
+          0.1,
+          0.18
+        ],
+        "axes": {
+          "x": "+x",
+          "y": "+y",
+          "z": "+z"
+        },
+        "basis": "example value, not measured"
+      }
+    },
+    "imu_0": {
+      "part": "lsm6dsv16x",
+      "bus": "b_i2c0",
+      "address": "0x6B",
+      "location": "case floor",
+      "settings": {
+        "accel_full_scale_g": 4,
+        "gyro_full_scale_dps": 500,
+        "odr_hz": 960
+      },
+      "calibration": {
+        "offset_g": null,
+        "gyro_bias_dps": null,
+        "basis": "not calibrated"
+      },
+      "basis": "docs/bringup/lsm6dsv16x-teensy41.md",
+      "mount": {
+        "frame": "case",
+        "on": "case floor",
+        "position_m": [
+          0.1,
+          0.11,
+          0.02
+        ],
+        "axes": {
+          "x": "+x",
+          "y": "+y",
+          "z": "+z"
+        },
+        "basis": "example value, not measured"
+      }
+    },
+    "imu_1": {
+      "part": "lsm6dsv16x",
+      "bus": "b_i2c1",
+      "address": "0x6B",
+      "location": "GPU card",
+      "settings": {
+        "accel_full_scale_g": 4,
+        "gyro_full_scale_dps": 500,
+        "odr_hz": 960
+      },
+      "calibration": {
+        "offset_g": null,
+        "gyro_bias_dps": null,
+        "basis": "not calibrated"
+      },
+      "basis": "docs/bringup/lsm6dsv16x-teensy41.md",
+      "mount": {
+        "frame": "case",
+        "on": "GPU card",
+        "position_m": null,
+        "axes": null,
+        "basis": "example value, not measured"
+      }
+    },
+    "imu_2": {
+      "part": "lsm6dsv16x",
+      "bus": "b_i2c2",
+      "address": "0x6B",
+      "location": "platform reference point",
+      "settings": {
+        "accel_full_scale_g": 4,
+        "gyro_full_scale_dps": 500,
+        "odr_hz": 960
+      },
+      "calibration": {
+        "offset_g": null,
+        "gyro_bias_dps": null,
+        "basis": "not calibrated"
+      },
+      "basis": "docs/bringup/lsm6dsv16x-teensy41.md",
+      "mount": {
+        "frame": "platform",
+        "on": "platform reference point",
+        "position_m": null,
+        "axes": null,
+        "basis": "position and axes set per trial"
+      }
+    },
+    "mic_left": {
+      "part": "ics43434",
+      "bus": "b_i2s",
+      "straps": {
+        "select": "left"
+      },
+      "location": "not decided",
+      "settings": {
+        "digital_gain_db": 0,
+        "event_threshold_dbfs": null
+      },
+      "basis": "docs/bringup/ics43434-teensy41.md"
+    },
+    "mic_right": {
+      "part": "ics43434",
+      "bus": "b_i2s",
+      "straps": {
+        "select": "right"
+      },
+      "location": "not decided",
+      "settings": {
+        "digital_gain_db": 0,
+        "event_threshold_dbfs": null
+      },
+      "basis": "docs/bringup/ics43434-teensy41.md"
+    },
+    "ct_test_pc": {
+      "part": "cr4110",
+      "node": "teensy_b",
+      "pins": {
+        "out": "14"
+      },
+      "location": "hot conductor of the test PC power cord",
+      "settings": {
+        "range_a": 10,
+        "turns": 1,
+        "line_v": 120
+      },
+      "components": [
+        {
+          "type": "resistor",
+          "role": "divider top",
+          "value_ohm": 10000,
+          "between": [
+            "out",
+            "sensor OUTPUT +"
+          ],
+          "fitted": true
+        },
+        {
+          "type": "resistor",
+          "role": "divider bottom",
+          "value_ohm": 18000,
+          "between": [
+            "out",
+            "GND"
+          ],
+          "fitted": true
+        },
+        {
+          "type": "capacitor",
+          "role": "filter",
+          "value_f": 1e-07,
+          "between": [
+            "out",
+            "GND"
+          ],
+          "location": "close to the Teensy",
+          "fitted": true
+        }
+      ],
+      "calibration": {
+        "gain_a_per_v": 2.0,
+        "offset_a": 0.0,
+        "basis": "nominal 10 A / 5 V, not calibrated"
+      },
+      "basis": "docs/bringup/cr4110-teensy41.md; which Teensy reads it is assumed"
+    },
+    "temp_0": {
+      "part": "ds18b20",
+      "bus": "pi_w1",
+      "rom_id": null,
+      "location": "not decided",
+      "settings": {
+        "resolution_bits": 12
+      },
+      "components": [
+        {
+          "type": "resistor",
+          "role": "1-Wire pull-up",
+          "value_ohm": 4700,
+          "between": [
+            "data",
+            "3.3V"
+          ],
+          "location": "at the Pi end, one for the whole bus",
+          "fitted": true
+        }
+      ],
+      "basis": "pull-up as in docs/bringup/ds18b20-teensy41.md; on the Pi: assumed"
+    },
+    "temp_1": {
+      "part": "ds18b20",
+      "bus": "pi_w1",
+      "rom_id": null,
+      "location": "not decided",
+      "settings": {
+        "resolution_bits": 12
+      },
+      "components": [],
+      "basis": "pull-up as in docs/bringup/ds18b20-teensy41.md; on the Pi: assumed"
+    },
+    "temp_2": {
+      "part": "ds18b20",
+      "bus": "pi_w1",
+      "rom_id": null,
+      "location": "not decided",
+      "settings": {
+        "resolution_bits": 12
+      },
+      "components": [],
+      "basis": "pull-up as in docs/bringup/ds18b20-teensy41.md; on the Pi: assumed"
+    },
+    "gps": {
+      "part": "pa1616s_gps",
+      "bus": "pi_gps",
+      "pins": {
+        "pps": "GPIO18"
+      },
+      "location": "antenna with sky view",
+      "settings": {
+        "baud": 9600
+      },
+      "basis": "assumed: PPS on GPIO18"
+    },
+    "cam_0": {
+      "part": "usb_camera",
+      "bus": "laptop_usb",
+      "location": "inside the test PC case",
+      "index": 0,
+      "settings": {
+        "width": 1280,
+        "height": 720,
+        "fps": 30,
+        "tag_family": "tag36h11",
+        "tag_ids": [],
+        "min_tag_side_px": 40
+      },
+      "basis": "assumed",
+      "mount": {
+        "frame": "case",
+        "on": "case roof, looking down at the GPU",
+        "position_m": [
+          0.3,
+          0.11,
+          0.45
+        ],
+        "axes": null,
+        "basis": "example value, not measured",
+        "look_at_m": [
+          0.3,
+          0.1,
+          0.18
+        ]
+      }
+    },
+    "cam_1": {
+      "part": "usb_camera",
+      "bus": "laptop_usb",
+      "location": "inside the test PC case",
+      "index": 1,
+      "settings": {
+        "width": 1280,
+        "height": 720,
+        "fps": 30,
+        "tag_family": "tag36h11",
+        "tag_ids": [],
+        "min_tag_side_px": 40
+      },
+      "basis": "assumed",
+      "mount": {
+        "frame": "case",
+        "on": "front panel, looking back along the GPU",
+        "position_m": [
+          0.43,
+          0.16,
+          0.22
+        ],
+        "axes": null,
+        "basis": "example value, not measured",
+        "look_at_m": [
+          0.1,
+          0.1,
+          0.18
+        ]
+      }
+    }
+  },
+  "frames": {
+    "platform": {
+      "parent": null,
+      "axes": "x toward the bow (forward), y to port (left), z up",
+      "origin": "reference point on the platform, to be chosen",
+      "basis": "convention"
+    },
+    "case": {
+      "parent": "platform",
+      "axes": "x toward the front panel, y toward the left side panel, z up",
+      "origin": "bottom rear right exterior corner",
+      "size_m": [
+        0.45,
+        0.22,
+        0.47
+      ],
+      "position_m": null,
+      "rotation_deg": null,
+      "basis": "size is an example value, not measured; position and angles on the platform are set per trial"
+    }
+  }
+}

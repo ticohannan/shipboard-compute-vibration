@@ -1,0 +1,160 @@
+# Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+"""The Teensy firmware's node core, built for this computer, under the same bus tests as the simulator.
+
+firmware/teensy/rig_node/host_test/emulator.cpp wraps rk_node.cpp (the code that runs on the
+Teensy) with a pretend board. These tests need g++; they are skipped where it is missing.
+"""
+import random
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from rigkit import timesync
+from rigkit.protocol import Msg
+from rigkit.rig import Rig
+from rigkit.runfile import read_run
+from rigkit.transport import Bus, BusError, NodeError, PipeTransport
+
+SKETCH = Path(__file__).resolve().parents[2] / "firmware" / "teensy" / "rig_node"
+
+pytestmark = pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not installed")
+
+
+@pytest.fixture(scope="module")
+def emulator(tmp_path_factory):
+    exe = tmp_path_factory.mktemp("build") / "rig_node_emulator"
+    subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{SKETCH}",
+                    str(SKETCH / "host_test" / "emulator.cpp"), str(SKETCH / "rk_node.cpp"), "-o", str(exe)],
+                   check=True)
+    return exe
+
+
+@pytest.fixture
+def rig(emulator, cfg, lib, tmp_path):
+    commands = []
+    for name, address, ppm in [("teensy_a", 2, 30), ("teensy_b", 3, -15)]:
+        (tmp_path / name).mkdir()
+        commands.append([str(emulator), "--address", str(address), "--name", name, "--dir", str(tmp_path / name),
+                         "--clock-ppm", str(ppm), "--part-bytes", "400000"])
+    transport = PipeTransport(commands)
+    rig = Rig(cfg, lib, Bus(transport, 16, timeout=2.0, retries=1))
+    rig.folder = tmp_path
+    yield rig
+    transport.close()
+
+
+def test_frames_match_the_python_codec(rig):
+    rng = random.Random(7)
+    for n in [0, 1, 2, 253, 254, 255, 256, 508, 509, 1000, 1024]:
+        for zeros in (0.0, 0.3, 1.0):
+            payload = bytes(0 if rng.random() < zeros else rng.randrange(1, 256) for _ in range(n))
+            assert rig.bus.request(2, Msg.PING, payload) == payload
+    assert rig.bus.crc_errors == 0 and rig.bus.stats["retries"] == 0
+
+
+def test_identity_status_and_unknown_message(rig):
+    ident = rig.ident("teensy_a")
+    assert ident["name"] == "teensy_a" and ident["firmware"].startswith("rig_node") and ident["config_sha256"] is None
+    status = rig.bus.request_json(3, Msg.STATUS)
+    assert status["state"] == "idle" and status["run_id"] is None and status["frame_errors"] == 0
+    with pytest.raises(NodeError, match="unknown command"):
+        rig.bus.request(2, 0x7E)
+    with pytest.raises(BusError):
+        Bus(rig.bus.transport, 16, timeout=0.2, retries=0).request(9, Msg.PING, b"x")  # nobody at address 9
+
+
+def test_config_push_builds_the_stream_table_and_survives_restart(rig, emulator):
+    sha = rig.push_config("teensy_b")
+    assert rig.node_config_hash("teensy_b") == sha
+    assert rig.bus.request_json(3, Msg.STATUS)["streams"] == 6      # 3 IMUs, 2 microphones, current
+    assert (rig.folder / "teensy_b" / "node.json").exists()
+    with pytest.raises(NodeError, match="hash differs"):
+        rig.bus.request(3, Msg.CONFIG_COMMIT, bytes(32))
+    # A node started again on the same folder comes up with the stored configuration.
+    again = PipeTransport([[str(emulator), "--address", "3", "--name", "teensy_b", "--dir", str(rig.folder / "teensy_b")]])
+    try:
+        bus = Bus(again, 16, timeout=2.0)
+        assert bus.request_json(3, Msg.CONFIG_HASH)["sha256"] == sha
+        assert bus.request_json(3, Msg.STATUS)["streams"] == 6
+    finally:
+        again.close()
+
+
+def test_capture_peek_and_file_services(rig):
+    rig.push_config("teensy_a")
+    header, data = rig.capture("acc_gpu_end", 0.5)
+    assert header["rate_hz"] == 26667 and header["node"] == "teensy_a" and abs(len(data) - 13334) <= 1
+    assert abs(data.z.mean() - 1.0) < 0.001 and 0.013 < data.x.std() < 0.015     # 20 mg sine: 14.1 mg RMS
+    peek = rig.peek("acc_case_base")
+    assert peek["channels"] == ["x", "y", "z"] and abs(peek["mean"][2] - 1.0) < 0.001 and peek["n"] > 1000
+    names = [f["name"] for f in rig.list_files("teensy_a")]
+    assert names == ["cap_acc_gpu_end.rkc", "node.json"]
+    rig.bus.request(2, Msg.FILE_DELETE, b"cap_acc_gpu_end.rkc")
+    with pytest.raises(NodeError, match="not found"):
+        rig.bus.request(2, Msg.FILE_INFO, b"cap_acc_gpu_end.rkc")
+    with pytest.raises(NodeError, match="not found"):
+        rig.bus.request_json(2, Msg.CAPTURE, {"device": "imu_0", "duration_ms": 10})   # imu_0 is on the other node
+
+
+def test_time_marks_and_clock_fit(rig):
+    rig.time_sync(count=12, interval_s=0.1)
+    for node, ppm in [("teensy_a", 30), ("teensy_b", -15)]:
+        pairs = rig.time_pairs(node)
+        assert len(pairs) == 8
+        fit = timesync.fit_clock(pairs)
+        assert fit["residual_max_us"] < 20000     # pipe and scheduler jitter on this computer, not line timing
+
+
+def test_run_writes_a_readable_run_file_in_parts(rig):
+    rig.push_config("teensy_a")
+    rig.time_sync(count=3, interval_s=0.05)
+    start = rig.bus.request_json(2, Msg.ARM, {"run_id": "t1", "start_utc_ns": time.time_ns() + 300_000_000})
+    assert start is None and rig.bus.request_json(2, Msg.STATUS)["state"] == "armed"
+    with pytest.raises(NodeError, match="busy"):
+        rig.bus.request_json(2, Msg.ARM, {"run_id": "t2", "start_utc_ns": 0})
+    time.sleep(0.5)
+    status = rig.bus.request_json(2, Msg.STATUS)
+    assert status["state"] == "running" and status["run_id"] == "t1" and not status["start_unsynced"]
+    assert rig.peek("acc_motherboard")["n"] > 0          # statistics come from the run's own blocks
+    with pytest.raises(NodeError, match="busy"):
+        rig.bus.request_json(2, Msg.CAPTURE, {"device": "acc_gpu_end", "duration_ms": 10})
+    rig.time_sync(count=2, interval_s=0.05)
+    time.sleep(1.0)
+    rig.bus.request_json(2, Msg.STOP, {"stop_utc_ns": 0})
+    assert rig.bus.request_json(2, Msg.STATUS)["state"] == "idle"
+
+    parts = sorted(f["name"] for f in rig.list_files("teensy_a") if f["name"].startswith("run_t1_"))
+    assert len(parts) >= 2 and parts[0] == "run_t1_p000.rkr"      # 0.48 MB/s into 400 kB parts
+    total = 0
+    for i, name in enumerate(parts):
+        run = read_run(rig.read_file("teensy_a", name))
+        assert run.problems == [] and run.header["part"] == i and run.header["run_id"] == "t1"
+        assert run.end["last_part"] == (i == len(parts) - 1)
+        summary = run.summary()
+        assert list(summary.device) == ["acc_case_base", "acc_gpu_end", "acc_motherboard"]   # the pushed configuration is key-sorted
+        assert summary.seq_gaps.sum() == (0 if i == 0 else 3)      # numbering carries on across parts
+        total += int(summary.samples[0])
+    assert 0.9 * 26667 * 1.2 < total < 26667 * 4.0                 # 1.2 s or more of data, with slack for a slow computer
+    first = read_run((rig.folder / "teensy_a" / parts[0]).read_bytes())
+    assert len(first.time_pairs) >= 3 and first.header["config_sha256"] == rig.node_config_hash("teensy_a")
+    frame = first.frame("acc_gpu_end")
+    assert "utc" in frame and abs(frame.z.mean() - 1.0) < 0.001
+    assert abs(first.summary().measured_rate_hz[0] - 26667) < 150
+    # Sample times in UTC start at the agreed start time (placed with few early pairs, on a shared computer: allow 100 ms).
+    assert abs(frame.utc.iloc[0].value - first.header["start_utc_ns"]) < 100e6
+
+
+def test_unsynced_start_is_flagged(rig):
+    rig.push_config("teensy_b")
+    rig.bus.request_json(3, Msg.ARM, {"run_id": "u1", "start_utc_ns": time.time_ns()})
+    time.sleep(0.3)
+    assert rig.bus.request_json(3, Msg.STATUS)["start_unsynced"] is True
+    rig.bus.request_json(3, Msg.STOP, {"stop_utc_ns": 0})
+    run = read_run((rig.folder / "teensy_b" / "run_u1_p000.rkr").read_bytes())
+    assert run.header["start_unsynced"] is True and run.problems == []
+    amps = run.frame("ct_test_pc")
+    assert amps.amps.between(2.9, 3.1).all() and np.isclose(run.streams[run.stream_index("imu_0")]["rate_hz"], 200)   # version 1 polls the IMUs at 200 Hz

@@ -1,0 +1,16 @@
+# systemd unit for the rig's Pi service. Install:
+#   sudo cp rig-pi.service /etc/systemd/system/ && sudo systemctl enable --now rig-pi
+# Adjust the two paths to where the repository is checked out.
+[Unit]
+Description=Rig bus master, time marks and sensor logging
+After=network-online.target chrony.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /home/pi/shipboard-compute-vibration/host/pi/rig_pi.py --config /etc/rig/pi.json
+Restart=on-failure
+RestartSec=2
+User=root
+
+[Install]
+WantedBy=multi-user.target

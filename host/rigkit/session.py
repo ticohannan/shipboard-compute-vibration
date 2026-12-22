@@ -1,0 +1,67 @@
+# Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+"""Experiment sessions: one folder per run with the exact configuration and a log of what was done."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import config as cfgmod
+
+
+class Session:
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+        self.config_path = self.folder / "config.json"
+        self.log_path = self.folder / "log.jsonl"
+
+    @property
+    def config(self) -> dict:
+        return cfgmod.load(self.config_path)
+
+    def log(self, event: str, **data) -> dict:
+        entry = {"utc": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "event": event, **data}
+        with self.log_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, default=str) + "\n")
+        return entry
+
+    def entries(self) -> list[dict]:
+        if not self.log_path.exists():
+            return []
+        return [json.loads(line) for line in self.log_path.read_text(encoding="utf-8").splitlines() if line]
+
+    def save_table(self, name: str, frame) -> Path:
+        path = self.folder / f"{name}.csv"
+        frame.to_csv(path, index=False)
+        self.log("saved", file=path.name, rows=len(frame))
+        return path
+
+
+def new_session(cfg: dict, root, name: str | None = None, parent: Session | None = None, now=None) -> Session:
+    """Create a session folder holding a frozen copy of ``cfg``.
+
+    With ``parent``, the new configuration records the parent's hash and the log lists
+    every value that changed, so a series of nearly equal runs stays traceable.
+    """
+    now = now or datetime.now(timezone.utc)
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", name or cfg["experiment"]["name"]).strip("-")
+    folder = Path(root) / f"{now.strftime('%Y%m%dT%H%M%SZ')}_{name}"
+    folder.mkdir(parents=True, exist_ok=False)
+    cfg = json.loads(json.dumps(cfg))
+    cfg["experiment"]["parent"] = cfgmod.config_hash(parent.config) if parent else None
+    session = Session(folder)
+    cfgmod.save(cfg, session.config_path)
+    changes = []
+    if parent:
+        changes = [{"path": p, "old": a, "new": b} for p, a, b in cfgmod.diff(parent.config, cfg)
+                   if p != "experiment.parent"]
+    session.log("session created", config_sha256=cfgmod.config_hash(cfg),
+                parent=str(parent.folder.name) if parent else None, changes=changes)
+    return session
+
+
+def latest_session(root) -> Session | None:
+    folders = sorted(p for p in Path(root).glob("*") if (p / "config.json").exists())
+    return Session(folders[-1]) if folders else None

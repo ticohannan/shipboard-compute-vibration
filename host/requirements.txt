@@ -1,0 +1,10 @@
+# Python packages used by rigkit and the notebook (Python 3.10 or later; developed for WinPython 3.12).
+# The test LAN has no internet: install these while the laptop is still online.
+numpy
+scipy
+pandas
+matplotlib
+ipywidgets
+notebook
+pyserial        # serial ports: RS485 adapter, Teensy USB
+opencv-python   # 4.7 or later: cameras and AprilTags

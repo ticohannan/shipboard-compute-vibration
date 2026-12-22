@@ -1,0 +1,99 @@
+{
+  "iis3dwb": {
+    "name": "ST IIS3DWB vibration sensor (STEVAL-MKI208V1K)",
+    "kind": "accelerometer",
+    "bus_types": ["spi"],
+    "signals": {"cs": {"needs": "digital", "device_pin": "19 CS"}},
+    "bus_signals": {"sck": "20 SCL", "mosi": "21 SDA", "miso": "22 SDO"},
+    "power": {"3.3V": ["1 VDD", "2 VDDIO"], "GND": ["13 GND"]},
+    "stream": {"rate_hz": 26667, "bytes_per_sample": 6, "channels": ["x", "y", "z"]},
+    "settings": {"full_scale_g": {"options": [2, 4, 8, 16], "default": 4}},
+    "source": "docs/bringup/iis3dwb-x3-teensy41.md"
+  },
+  "lsm6dsv16x": {
+    "name": "ST LSM6DSV16X IMU (SparkFun Micro 6DoF, SEN-21336)",
+    "kind": "imu",
+    "bus_types": ["i2c"],
+    "i2c_addresses": ["0x6B", "0x6A"],
+    "signals": {},
+    "bus_signals": {"sda": "SDA (blue)", "scl": "SCL (yellow)"},
+    "power": {"3.3V": ["3.3V (red)"], "GND": ["GND (black)"]},
+    "builtin_components": [
+      {"type": "resistor", "role": "I2C pull-up", "value_ohm": 2200, "between": ["sda", "3.3V"], "location": "on the breakout", "fitted": true},
+      {"type": "resistor", "role": "I2C pull-up", "value_ohm": 2200, "between": ["scl", "3.3V"], "location": "on the breakout", "fitted": true}
+    ],
+    "stream": {"rate_hz": 960, "bytes_per_sample": 12, "channels": ["ax", "ay", "az", "gx", "gy", "gz"]},
+    "settings": {
+      "accel_full_scale_g": {"options": [2, 4, 8, 16], "default": 4},
+      "gyro_full_scale_dps": {"options": [125, 250, 500, 1000, 2000, 4000], "default": 500},
+      "odr_hz": {"options": [120, 240, 480, 960, 1920], "default": 960}
+    },
+    "source": "docs/hardware/lsm6dsv16x-micro.md, docs/bringup/lsm6dsv16x-teensy41.md"
+  },
+  "adxl375": {
+    "name": "Analog Devices ADXL375 +-200 g accelerometer (Adafruit 5374)",
+    "kind": "accelerometer",
+    "bus_types": ["i2c", "spi"],
+    "i2c_addresses": ["0x53", "0x1D"],
+    "signals": {"cs": {"needs": "digital", "device_pin": "CS", "only_for": "spi"}},
+    "bus_signals": {"sda": "SDA", "scl": "SCL", "sck": "SCL", "mosi": "SDA", "miso": "SDO"},
+    "power": {"3.3V": ["VIN"], "GND": ["GND"]},
+    "stream": {"rate_hz": 3200, "bytes_per_sample": 6, "channels": ["x", "y", "z"]},
+    "settings": {},
+    "source": "datasheets/adxl375/ (addresses and rate assumed from the datasheet's register map; no bring-up yet)"
+  },
+  "ics43434": {
+    "name": "TDK ICS-43434 I2S microphone (Adafruit 6049)",
+    "kind": "microphone",
+    "bus_types": ["i2s"],
+    "signals": {},
+    "bus_signals": {"bclk": "3 BCLK", "lrclk": "5 WS", "in": "4 DATA"},
+    "straps": {"select": {"device_pin": "6 SELECT", "options": {"left": "GND", "right": "3.3V"}}},
+    "power": {"3.3V": ["1 VDD"], "GND": ["2 GND"]},
+    "stream": {"rate_hz": 44100, "bytes_per_sample": 2, "channels": ["pressure"]},
+    "settings": {"digital_gain_db": {"default": 0}},
+    "source": "docs/hardware/ics43434-mic.md, docs/bringup/ics43434-teensy41.md"
+  },
+  "ds18b20": {
+    "name": "DS18B20 temperature probe (SparkFun SEN-11050)",
+    "kind": "temperature",
+    "bus_types": ["onewire"],
+    "signals": {},
+    "bus_signals": {"data": "white (data)"},
+    "power": {"3.3V": ["red"], "GND": ["black"]},
+    "stream": {"rate_hz": 1, "bytes_per_sample": 12, "channels": ["temp_c"]},
+    "settings": {"resolution_bits": {"options": [9, 10, 11, 12], "default": 12}},
+    "source": "docs/bringup/ds18b20-teensy41.md"
+  },
+  "cr4110": {
+    "name": "CR Magnetics CR4110 AC current transducer (0 to 5 VDC out)",
+    "kind": "current",
+    "bus_types": [],
+    "signals": {"out": {"needs": "analog", "device_pin": "OUTPUT + through the divider"}},
+    "power": {"GND": ["OUTPUT -"]},
+    "external_supply": "24 VDC, separate supply",
+    "stream": {"rate_hz": 20, "bytes_per_sample": 8, "channels": ["amps"]},
+    "settings": {"range_a": {"options": [5, 10, 20], "default": 10}, "turns": {"default": 1}},
+    "source": "docs/bringup/cr4110-teensy41.md"
+  },
+  "pa1616s_gps": {
+    "name": "Adafruit Ultimate GPS (PA1616S) with PPS",
+    "kind": "gps",
+    "bus_types": ["uart"],
+    "signals": {"pps": {"needs": "digital", "device_pin": "PPS"}},
+    "bus_signals": {"rx": "TX", "tx": "RX"},
+    "power": {"3.3V": ["VIN"], "GND": ["GND"]},
+    "stream": {"rate_hz": 1, "bytes_per_sample": 160, "channels": ["nmea"]},
+    "settings": {"baud": {"default": 9600}},
+    "source": "docs/bringup/gps-teensy41.md"
+  },
+  "usb_camera": {
+    "name": "USB camera",
+    "kind": "camera",
+    "bus_types": ["usb"],
+    "signals": {},
+    "stream": {"rate_hz": 30, "bytes_per_sample": 60000, "channels": ["frame"]},
+    "settings": {"width": {"default": 1280}, "height": {"default": 720}, "fps": {"default": 30}, "tag_family": {"default": "tag36h11"}},
+    "source": "assumed: camera model, frame size and compressed frame size are not chosen yet"
+  }
+}

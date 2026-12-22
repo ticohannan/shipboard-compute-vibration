@@ -1,0 +1,132 @@
+// The control-bus node: frame assembly, every message of the protocol, time marks, stored
+// configuration, short captures, run logging to run files. No hardware calls: everything the node
+// needs from the board comes through RkHal, so the same code runs on the Teensy and in the host
+// test program (host_test/), where the Python test suite talks to it.
+//
+// Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+#pragma once
+#include "rk_core.h"
+
+namespace rk {
+
+struct StreamInfo {
+  char device[32];     // device id from the configuration
+  char dtype[8];       // "int16", "int32" or "float32"
+  char channels[64];   // JSON array text, for example ["x","y","z"]
+  char unit[8];
+  uint8_t nChannels;
+  uint8_t sampleBytes; // bytes per sample over all channels
+  float rateHz;        // nominal
+  double scale;        // physical value = raw * scale
+};
+
+const uint16_t FLAG_LOST = 1, FLAG_READ_ERROR = 2;
+
+class Hal {
+ public:
+  virtual ~Hal() {}
+  virtual uint64_t micros64() = 0;
+  virtual uint64_t storageFree() = 0;
+  virtual const char *board() = 0;
+  virtual void send(const uint8_t *data, size_t n) = 0;  // bytes onto the bus
+  virtual void idle() {}                                 // called inside waits
+
+  // Files. One file is open for writing at a time.
+  virtual bool fileSize(const char *name, uint32_t *size) = 0;
+  virtual int fileRead(const char *name, uint32_t offset, uint8_t *buf, int n) = 0;
+  virtual bool fileCreate(const char *name) = 0;
+  virtual bool fileAppend(const uint8_t *data, uint32_t n) = 0;
+  virtual bool fileClose() = 0;
+  virtual bool fileDelete(const char *name) = 0;
+  virtual bool fileAt(int index, char *name, size_t cap, uint32_t *size) = 0;
+
+  // Sensors.
+  virtual void applyConfig(const char *json, size_t n) = 0;  // rebuild the stream table
+  virtual int streamCount() = 0;
+  virtual const StreamInfo &stream(int i) = 0;
+  virtual bool streamStart(int i) = 0;
+  virtual void streamStop(int i) = 0;
+  // Copies up to maxSamples waiting samples; never blocks. tFirstUs = node clock of the first one.
+  virtual int streamRead(int i, uint8_t *buf, int maxSamples, uint64_t *tFirstUs, uint16_t *flags) = 0;
+  // Writes a JSON object into out; false when the test name is unknown.
+  virtual bool selftest(const char *name, const char *args, const char *argsEnd, char *out, size_t cap) = 0;
+};
+
+class Node {
+ public:
+  Node(Hal &hal, uint8_t address, const char *name);
+
+  // Bus bytes in. Safe to call from an interrupt: it only fills buffers. tUs = arrival time.
+  void feed(uint8_t byte, uint64_t tUs);
+  // Call often from the main loop: handles received frames and writes run data.
+  void service();
+  // Loads a stored configuration at boot (the contents of node.json).
+  void loadConfig(const char *json, size_t n);
+
+  const char *state() const;
+  uint32_t partBytes = 1u << 30;  // a run file part is closed and a new one started at this size
+  uint8_t address;
+  char name[24];
+
+ private:
+  struct Rx { uint8_t raw[MAX_WIRE]; uint16_t n; uint64_t tUs; };
+  static const int RX_SLOTS = 4;
+  Rx rx_[RX_SLOTS];
+  volatile uint8_t rxHead_ = 0, rxTail_ = 0;
+  uint16_t rxFill_ = 0;
+  bool rxOverflow_ = false;
+
+  Hal &hal_;
+  uint8_t body_[MAX_BODY];
+  uint8_t out_[1 + MAX_PAYLOAD];
+  uint8_t wire_[MAX_WIRE];
+  uint32_t frameErrors_ = 0, ioErrors_ = 0, dropped_ = 0;
+
+  // time marks
+  struct Pair { uint64_t localUs; uint64_t utcNs; uint16_t id; };
+  static const int PAIRS = 64;
+  Pair pairs_[PAIRS];
+  int pairCount_ = 0, pairNext_ = 0, pairsUnwritten_ = 0;
+  uint16_t latchId_ = 0;
+  uint64_t latchUs_ = 0;
+  bool latched_ = false;
+  bool utcToLocal(uint64_t utcNs, uint64_t *localUs);
+
+  // configuration
+  static const size_t CONFIG_CAP = 16384;
+  char config_[CONFIG_CAP];
+  size_t configLen_ = 0;
+  char configSha_[65] = "";
+
+  // run
+  enum RunState { R_IDLE, R_ARMED, R_RUNNING, R_FAULT } run_ = R_IDLE;
+  char runId_[64] = "";
+  uint64_t startUtcNs_ = 0, startLocalUs_ = 0, stopLocalUs_ = 0;
+  bool startUnsynced_ = false;
+  uint32_t partIndex_ = 0, partWritten_ = 0, blocks_ = 0;
+  static const int MAX_STREAMS = 12;
+  uint32_t seq_[MAX_STREAMS];
+  uint64_t samples_[MAX_STREAMS];
+  struct Peek { bool valid; uint32_t n; double mean[8], rms[8], mn[8], mx[8]; } peek_[MAX_STREAMS];
+  static const int BLOCK_BYTES = 8192;
+  uint8_t block_[BLOCK_BYTES];
+
+  void handle(const uint8_t *body, int n, uint64_t tUs);
+  int dispatch(uint8_t type, const uint8_t *p, int n, uint64_t tUs, uint8_t *status);
+  int json(const char *fmt, ...);
+  bool openPart();
+  void closePart(bool last);
+  bool writeBlock(uint8_t type, uint8_t stream, uint64_t tUs, uint32_t seq, uint16_t flags, const uint8_t *payload,
+                  uint32_t n);
+  void logStreams();
+  void beginRun();
+  void endRun();
+  void faultRun();
+  int capture(const char *device, uint32_t durationMs);
+  int peek(const char *device);
+  int busSpeed();
+  void stats(int si, const uint8_t *data, int nSamples);
+  int findStream(const char *device);
+};
+
+}  // namespace rk
