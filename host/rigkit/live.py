@@ -47,7 +47,10 @@ from .protocol import Msg
 from .transport import BusError, NodeError
 
 PERIODS_S = [0.25, 0.5, 1.0, 2.0, 4.0, 10.0]     # the choices offered in the menus
-LIVE_RATES_HZ = [10, 25, 50, 100, 200]           # reduced live signal: choices offered in the menus
+LIVE_RATES_HZ = [10, 25, 50, 100, 200, 1000, 100000]   # live signal: choices offered in the menus
+# The last two ask for more than a slow bus can carry without gaps (100000 means "as recorded"). The
+# logger then hands out the newest stretch it holds each time: short snapshots with gaps between them,
+# good for a spectrum of the whole band, averaged over the last ``spectrum_average`` snapshots.
 SLOW_KINDS = {"temperature", "gps"}              # sensors with at most one new reading a second
 SENSOR_KINDS = {"accelerometer", "imu", "microphone", "temperature", "current"}
 
@@ -62,6 +65,8 @@ DEFAULTS = {
     "live": {},                  # device id -> reduced live signal on or off (all off at the start)
     "live_rate_hz": 50.0,        # rate the loggers reduce to; the logger picks the nearest it can make
     "live_period_s": 0.5,        # how often the gathered samples are fetched
+    "live_rates": {},            # device id -> its own rate, where it differs from live_rate_hz
+    "spectrum_average": 8,       # snapshots averaged into the spectrum when the live signal has gaps
     "preview": False,            # True: idle loggers sample without recording, for the page before a run
 }
 
@@ -196,6 +201,7 @@ class Collector:
         self._units: dict[str, str] = {}
         self._hist: dict[str, tuple] = {}                       # device -> (rate, newest reduced samples, last spectrum time)
         self._seen: dict[str, object] = {}                      # last value of everything marks are made from
+        self._rolling: dict[str, object] = {}                   # device -> averaged spectrum of gapped snapshots
         self._previewed: set[str] = set()                       # nodes this collector put into preview
         rates = stream_table(rig.cfg, rig.lib).groupby("node")["bytes_per_s"].sum()
         self._write_rate = {n: float(r) * 1.05 for n, r in rates.items()}   # 5 % for block headers, as storage_check
@@ -229,9 +235,17 @@ class Collector:
                     new["live"] = {**new["live"], **{d: bool(v) for d, v in value.items()}}
                 elif key == "live_rate_hz":
                     value = float(value)
-                    if not 1 <= value <= 1000:
-                        raise ValueError("live_rate_hz must be between 1 and 1000")
+                    if not 1 <= value <= 1e6:
+                        raise ValueError("live_rate_hz must be 1 or more")
                     new[key] = value
+                elif key == "live_rates":
+                    unknown = sorted(set(value) - set(new["live"]))
+                    if unknown:
+                        raise ValueError(f"no live signal for: {unknown}")
+                    merged = {**new["live_rates"], **{d: float(v) for d, v in value.items() if v}}
+                    new[key] = {d: v for d, v in merged.items() if value.get(d, v)}      # 0 or None: back to the common rate
+                elif key == "spectrum_average":
+                    new[key] = int(min(max(int(value), 1), 200))
                 elif key.endswith("_period_s") and key in DEFAULTS:
                     value = float(value)
                     if not 0.1 <= value <= 3600:
@@ -293,6 +307,7 @@ class Collector:
         if self._thread and self._thread.is_alive():
             return self
         self._stop.clear()
+        self.store.push("meta", simulated=bool(self.rig.is_simulated), experiment=self.store.meta.get("experiment", ""))
         self.store.push("settings", **self.settings)
         self._thread = threading.Thread(target=self._loop, name="rigkit-live", daemon=True)
         if self.testpc is not None:      # its own thread, so a slow answer never delays the bus polls
@@ -449,13 +464,14 @@ class Collector:
                 if over:
                     self._counts["skipped"] += 1
                 else:
-                    self._live_read(d, s["live_rate_hz"])
+                    self._live_read(d, s["live_rates"].get(d, s["live_rate_hz"]), s["spectrum_average"])
 
-    def _live_read(self, device: str, rate_hz: float) -> None:
+    def _live_read(self, device: str, rate_hz: float, average: int = 8) -> None:
         import numpy as np
 
         from .protocol import unpack_live
         from .replay import spectrum_bins
+        from .spectral import RollingSpectrum
 
         node = self.devices[device]["node"]
         request = json.dumps({"device": device, "rate_hz": rate_hz}).encode()
@@ -483,6 +499,21 @@ class Collector:
             t0 = r["t0_us"] / 1e6 + offset if offset is not None else arrival - r["n"] / r["rate_hz"]
             channels = self.devices[device]["channels"][:r["channels"]]
             unit = self._units.get(device, "")
+            if r["lost"]:
+                # More was asked for than the bus carries: this reply is a snapshot, the newest stretch the
+                # logger held. It goes out as it is, and into a spectrum averaged over the last snapshots.
+                self.store.push("snap", device, t=t0, rate_hz=r["rate_hz"], unit=unit, channels=channels,
+                                samples=np.round(r["samples"], 6).T)
+                roll = self._rolling.get(device)
+                if roll is None or roll.count != average:
+                    roll = self._rolling[device] = RollingSpectrum(average)
+                roll.add(r["samples"], r["rate_hz"])
+                freq, amp = roll.result()
+                if freq is not None and len(freq) > 2:
+                    self.store.push("spectrum", device, t=t0, unit=unit, channels=channels, freq_hz=np.round(freq[1:], 3),
+                                    amp=amp[1:].T, snapshots=len(roll._power), log=False)
+                self._hist.pop(device, None)
+                return
             self.store.push("wave", device, t=t0, rate_hz=r["rate_hz"], unit=unit, channels=channels,
                             samples=np.round(r["samples"], 6).T, lost=r["lost"])
             rate, hist, t_spec = self._hist.get(device, (r["rate_hz"], np.zeros((0, r["channels"])), 0.0))

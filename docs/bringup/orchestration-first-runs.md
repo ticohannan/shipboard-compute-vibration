@@ -89,6 +89,9 @@ Follow the part guides first, so each sensor is known to work with its bring-up 
 4. During the run, halve and double the poll rates from the page: the bus share follows, and nothing else changes.
 5. After the run, copy the loggers' run files into the session folder and replay: the full-rate waveform shows the taps at the times of the notes. Give the test PC's time offset (`testpc_utc_offset_s`) and check that its GPU plot lines up with the load's start.
 6. Replay the same session before copying the run files: the page still shows statistics, the reduced signal and all marks from `live.jsonl`.
-7. Change one value and start the next session (section 14): the session log lists exactly that change.
+7. Section 13.3 on the copied run files: note how long the first opening takes (it builds the index) and that the second is immediate. Find the strongest line of a vibration sensor, notch it, and check that the next peaks appear.
+8. Section 12.0, live spectrum, "as recorded" on one vibration sensor during a short run: the snapshot spectrum shows the same strongest line as check 7, and the run still has no flagged blocks. If it has, the full-rate snapshots cost too much during a run on this logger: note it.
+9. Section 13.4: a CSV export at 1 kHz opens in a spreadsheet, and a `.mat` export loads in MATLAB. With video recorded, put a ruler beside one tag, move the tag a known distance, and compare with `dx_mm` in `tags.csv`.
+10. Change one value and start the next session (section 14): the session log lists exactly that change.
 
 Prepared with assistance from AI.

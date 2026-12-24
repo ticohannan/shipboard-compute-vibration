@@ -20,6 +20,8 @@ Python for the computers around the test rig. Design: [docs/design/orchestration
 
 Section 12 of the notebook starts the live dashboard, a page served from the laptop at `http://127.0.0.1:8050/` (add `?view=show` for the layout without menus); section 13 replays a recorded session on the same page. Neither needs internet or packages beyond the list above.
 
+After a run, section 13 also opens the recorded files directly (`rigkit.dataset`), shows spectra and spectrograms with controls and notches (`rigkit.explore`), and writes copies for others as CSV for spreadsheets or MATLAB files (`rigkit.export`).
+
 The notebook finds `rigkit` by its folder, so nothing needs installing. To use `rigkit` from another project, run `pip install -e host` or copy the `rigkit` folder.
 
 ## Tests

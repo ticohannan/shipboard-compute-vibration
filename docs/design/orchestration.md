@@ -96,12 +96,16 @@ host/
     replay.py               plays recorded run files and logs into the same store
     dashboard.py            serves the live page from the laptop; starts and stops a live or replay display
     web/dashboard.html      the page: one file, no outside resources
+    dataset.py              a recorded session as one object: any sensor, any stretch of time, marks, test PC logs, tags
+    spectral.py             averaged spectrum, spectrogram, notches, peaks, running average
+    explore.py              notebook controls and pictures for spectra, of recorded and of live data
+    export.py               copies of a session as CSV for spreadsheets or MATLAB files
   laptop/
     orchestration.ipynb     the notebook
     configs/bench_example.json
   pi/                       service entry point, systemd unit, setup notes
   testpc/                   agent entry point, setup notes
-  tests/                    unit and integration tests (123 tests)
+  tests/                    unit and integration tests (133 tests)
 firmware/teensy/rig_node/   logger firmware, version 1
     rk_core.h               checksums, SHA-256, COBS frames, JSON reader (no hardware calls)
     rk_node.h, rk_node.cpp  the node: messages, time marks, configuration, captures, run files (no hardware calls)
@@ -583,7 +587,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 | 10 Test PC | Agent status and Windows time source; heartbeat added to the board; inventory and loggers; burst load with reference pass, live counts, results by window; external workload; Windows events; fetch files | Agent on the test PC |
 | 11 Before a run | Storage check, download plan, configuration sent to every node and confirmed by hash, go / no-go table including every heartbeat | As 4 |
 | 12 Run | Live dashboard with its menus; start at an agreed UTC time, board saved at start and stop, link-status board, live view, stop, link changes from the session log; operations and conditions log | As 4; the test PC and camera panels need the agent and the cameras |
-| 13 After a run | List files, fetch a run file, check it, clock fit, quick look with UTC; readings in case axes, slow and fast parts, conditions and steady segments; replay on the dashboard | As 4; replay needs only the files |
+| 13 After a run | List files, fetch a run file, check it, clock fit, quick look with UTC; readings in case axes, slow and fast parts, conditions and steady segments; replay on the dashboard with seeking; spectrum and spectrogram explorer; export to CSV or `.mat` | As 4; replay, explorer and export need only the files |
 | 14 Next run | Change values, see the difference, open the next session | |
 
 ### 13.1 Live display and replay
@@ -638,6 +642,26 @@ To decide: camera model and interface, which computer records them, lighting ins
 
 **Planned: faster link.** If the loggers get Ethernet (section 9.2), the same collector can read full-rate blocks from them for live waveforms and spectra, while RS485 stays the control and time-mark path.
 
+### 13.2 Recorded sessions: reading, spectra, export
+
+**Reading.** `dataset.Dataset(folder)` finds every run file under a session folder and reads any stretch of any sensor: `read("acc_0", start=120, seconds=2)` gives UTC times and samples in physical units, optionally turned into case or platform axes and with the stored accelerometer calibration applied. A start is seconds from the session's first sample, UTC seconds, an ISO text or a datetime. It works from an index of block positions built from the 24-byte block headers alone (`runfile.index_run`) and kept beside each run file as `<name>.idx.npz`, so a short stretch comes at once from a file of any size, and a run split into part files reads as one. The dataset also gives the session's marks, the test PC's logs as tables and the tag positions from recorded video, all on the same clock.
+
+**Spectra.** `spectral.spectrum` is an averaged FFT (Welch): the stretch is cut into overlapping segments of sample rate ÷ resolution, and the segments' powers are combined as the mean, the median (ignores short bursts), the largest value seen (keeps them) or not at all (one transform of the whole stretch). Values are RMS amplitude, power density or decibels. `spectral.stft` is the spectrogram of one channel, merged down to a drawable size by keeping the largest value, so a short line is not lost. `spectral.RollingSpectrum` averages the spectra of successive stretches, for live data. Checked against sines of known amplitude, a burst of known time and frequency, and the three averaging choices' different treatment of a burst.
+
+**Notches.** A notch is a frequency band taken out so that what lies beside a strong line can be seen, written as `1750-1850`, `60±2` or a lone frequency (±1 %), several separated by commas. In the pictures the band is shaded, left out of the axis scaling and of the peak list, and set to the floor in the spectrogram; nothing is filtered. On request the same bands are filtered out of the samples themselves (zero-phase Butterworth band-stop), in the explorer and in an export.
+
+**Controls in the notebook.** `explore.spectrum_explorer(ds)` shows samples, spectrum and spectrogram of a recorded stretch with controls for sensor, channels, axes, start and length (stepping by one length or to the next mark), resolution, averaging, scale, linear or logarithmic axes, frequency range, notches and the number of peaks listed. `explore.live_spectrum(livesess)` draws the same from the live signal and redraws it every second; it also works on a replay. `explore.plot_spectra` is the figure without controls. The pictures are drawn off screen and shown as images, so they do not depend on the notebook's plotting mode and can be redrawn from a background thread.
+
+**Live spectra and the bus.** The reduced live signal is continuous up to the rate the bus carries, and its spectrum reaches half that rate: 100 Hz at 200 samples per second. For the band above, a sensor's live rate can be set to more than the bus carries (1 kHz, or "as recorded"). The logger's ring then overflows between fetches, and each fetch returns the newest stretch it holds: a snapshot of 162 three-axis samples with gaps between snapshots. The collector marks these as `snap` events and averages their spectra over the last 8 (`spectrum_average`). At the vibration sensors' full rate one snapshot is 6 ms, which gives a spectrum to 13 kHz in steps of 165 Hz (*calculated*): enough to see that a line near 1,800 Hz is there and how strong it is, not to tell 1,800 from 1,850 Hz; that needs the recorded data or a capture. At "as recorded" the logger copies every sample of that sensor into the ring, which costs more processor time than the reduced signal; whether it can be left on during a run is a bench check.
+
+**Replay with seeking.** The replay knows the session's span and marks. `seek(when)` jumps to a time (played from 15 s before it at once, so the plots are filled on arrival) using the block index, and `seek_mark(±1)` to the next or previous mark, two seconds before it; marks within a second of each other count as one place. The page has a slider and two mark buttons for the same.
+
+**Export.** `export.export(ds, folder, fmt="csv" | "mat", devices, start, seconds, rate_hz, axes, notches, video)` writes a copy for use without this software, with a `README.txt` and a `manifest.csv` describing every file. CSV: UTF-8 with a byte-order mark and CRLF, units in the column headings, a seconds column and a date-time column, at most 1,000,000 rows per file (a worksheet holds 1,048,576). `.mat`: MATLAB 5 files, compressed, with `t_s`, `data`, `channels`, `unit`, `rate_hz` and the UTC of the first sample. `rate_hz` reduces faster sensors by a whole-number factor after low-pass filtering (`scipy.signal.resample_poly`); pieces are read with a margin so the filter does not show at the joins. `export_batch` writes several stretches, and `around_marks` makes them from the session's marks. `dry_run=True` lists files and estimated sizes without writing.
+
+**Cameras without the pictures.** By default an export holds, of the cameras, only `tags.csv`: one row per tag and frame with the frame's time, the tag's centre and size in pixels, its movement from its median position in pixels (picture right and down), in millimetres where the tag's printed size is in the configuration, and along the axes of the frame the camera is mounted in where the camera's position and viewing point are known. The scale is each tag's own size in the picture. One camera sees movement across its view only; `toward_camera_percent` is the tag's growth in the picture, which is movement toward the camera as a share of the distance. Configuration keys, per camera: `settings.tags: {"3": {"label": "gpu_end", "size_mm": 20}}` or `settings.tag_size_mm` for all its tags; `mount.position_m`, `mount.look_at_m` and optionally `mount.up` (default +z of the mount's frame: the top of the picture). The detection is kept beside each video as `<camera>_tags.csv`. `video="copy"` copies the recordings too.
+
+**Not yet run on real data.** All of this is tested on practice sessions from simulated loggers, written run files and synthetic video. To check on the first real session: the time to index a two-hour run file, and one tag's millimetres against a ruler.
+
 ## 14. Calibration methods
 
 - **Accelerometer, six positions.** Each axis up, then down, gravity as reference: offset = (up + down) / 2, sensitivity = (up − down) / 2, as planned in `docs/bringup/iis3dwb-teensy41.md`. The result also reports the largest reading on the two axes that should read their offset, which shows a tilted fixture.
@@ -682,7 +706,9 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Time setup text (chrony, Windows) | Yes | Not testable here | No |
 | Camera checks | Yes | Synthetic frames | No |
 | Frames, placement drawing, condition log, band split, gravity removal, GPS track | Yes | 10 tests | No real placement or log yet |
-| Analysis (`analysis/`) beyond quick looks | No | | |
+| Dataset reader, spectra with notches, notebook explorers, replay seeking | Version 1 | 7 tests on practice sessions and known signals | No real session yet |
+| Export to CSV and `.mat`; tag positions from video | Version 1 | 3 tests, synthetic video | No |
+| Analysis (`analysis/`) beyond these tools | No | | |
 | Live collector, dashboard page, replay, marks | Version 1 | 21 tests: simulated nodes, the firmware's node code during a run, a silent test PC, recorded files | No |
 | Camera feed and recording with read-time stamps | Version 1 | Synthetic frames | No |
 | Reduced live signal and preview (section 13.1) | Version 1, in firmware and Python node | 12 tests on both | No |

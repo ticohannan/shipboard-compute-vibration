@@ -273,7 +273,8 @@ def test_replay_plays_into_the_dashboard_and_obeys_speed_and_pause(recorded):
         data = json.loads(get(sess.url + "data"))
         assert data["meta"]["mode"] == "replay" and data["meta"]["simulated"] is True
         assert {"wave", "spectrum", "stats"} <= {e["kind"] for e in data["events"]}
-        assert post(sess.url + "settings", {"replay_speed": 2, "paused": True})[1]["settings"] == {"replay_speed": 2.0, "paused": True}
+        changed = post(sess.url + "settings", {"replay_speed": 2, "paused": True})[1]["settings"]
+        assert changed["replay_speed"] == 2.0 and changed["paused"] is True and changed["duration_s"] > 0
         assert post(sess.url + "settings", {"stats_period_s": 1})[0] == 400      # a live setting means nothing to a replay
     finally:
         sess.stop()
@@ -489,6 +490,7 @@ def test_page_switches_the_live_signal_and_replay_shows_what_was_recorded_live(r
         sess.stop()
         rig.stop()
     player = replay.Replay(live.LiveStore(), tmp_path)       # no run files copied: the live record is all there is
+    assert player.store.meta["simulated"] is True            # and it still says that the data were simulated
     assert any(e["kind"] == "wave" and e["key"] == "mic_left" for e in player.events())
 
 

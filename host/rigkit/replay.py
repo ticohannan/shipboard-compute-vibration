@@ -87,14 +87,14 @@ def run_clock(path) -> tuple[dict, callable]:
     return header, lambda t_us: start_s + (t_us - first) / 1e6
 
 
-def run_events(path, reorder_s: float = 5.0, **options):
+def run_events(path, reorder_s: float = 5.0, start_t: float | None = None, **options):
     """Events of one run file in time order: ``stats`` and ``wave`` per window, ``spectrum`` per period.
 
     A logger writes its streams in pieces, one stream after another, so neighbouring blocks in the
     file can be up to a buffer's length apart in time. Events are held for ``reorder_s`` and sorted.
     """
     held, newest, count = [], float("-inf"), 0
-    for event in _run_events(path, **options):
+    for event in _run_events(path, start_t=start_t, **options):
         count += 1
         heapq.heappush(held, (event["t"], count, event))
         newest = max(newest, event["t"])
@@ -104,8 +104,26 @@ def run_events(path, reorder_s: float = 5.0, **options):
         yield heapq.heappop(held)[2]
 
 
+def _blocks_from(path, to_utc, start_t: float | None):
+    """Sample blocks of a run file in file order, beginning at the first one at or after ``start_t``.
+    Uses the file's block index, so beginning late in a long file costs nothing."""
+    from .runfile import index_run
+
+    _header, index = index_run(path)
+    rows = np.nonzero(index["type"] == SAMPLES)[0]
+    if start_t is not None and len(rows):
+        t = np.asarray([to_utc(int(v)) for v in index["t_us"][rows[:: max(len(rows) // 4000, 1)]]])
+        coarse = rows[:: max(len(rows) // 4000, 1)]
+        first = int(np.searchsorted(t, start_t, side="left"))
+        rows = rows[rows >= coarse[max(first - 1, 0)]]
+    with open(path, "rb") as f:
+        for r in rows:
+            f.seek(int(index["offset"][r]))
+            yield SAMPLES, int(index["stream"][r]), int(index["t_us"][r]), 0, int(index["flags"][r]), f.read(int(index["length"][r]))
+
+
 def _run_events(path, window_s: float = 0.5, wave_rate_hz: float = 200.0, spectrum_period_s: float = 1.0,
-                spectrum_samples: int = 8192):
+                spectrum_samples: int = 8192, start_t: float | None = None):
     header, to_utc = run_clock(path)
     streams = header["streams"]
     pending = [[] for _ in streams]            # blocks waiting for a full window
@@ -113,9 +131,7 @@ def _run_events(path, window_s: float = 0.5, wave_rate_hz: float = 200.0, spectr
     t_window = [None] * len(streams)
     history = [None] * len(streams)            # newest samples for the spectrum
     t_spec = [None] * len(streams)
-    blocks = scan_run(path)
-    next(blocks)
-    for btype, si, t_us, _seq, flags, payload in blocks:
+    for btype, si, t_us, _seq, flags, payload in _blocks_from(path, to_utc, start_t):
         if btype != SAMPLES or si >= len(streams) or not payload:
             continue
         s = streams[si]
@@ -248,8 +264,9 @@ class Replay:
         self.store, self.folder, self.loop = store, Path(folder), loop
         self.sources = find_sources(folder)
         self.run_options, self.testpc_utc_offset_s = run_options, testpc_utc_offset_s
-        self.settings = {"replay_speed": float(speed), "paused": False}
+        self.settings = {"replay_speed": float(speed), "paused": False, "position_s": 0.0, "duration_s": 0.0}
         self.position_s = 0.0
+        self._seek_to, self._lead_s, self._marks, self._at_mark = None, 15.0, None, None
         self._restart = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -263,12 +280,38 @@ class Replay:
             if header.get("simulated"):
                 store.set_meta(simulated=True)
         self.covered = set(devices)
+        # The span of the record: run files by their index, the other files by their first and last entry.
+        from .dataset import Dataset
+
+        spans = []
+        data = Dataset(self.folder)
+        if data.streams:
+            spans.append((data.t0, data.t1))
+        for log in self.sources["live"]:      # a practice session stays marked as simulated when replayed
+            if any(e.get("kind") == "meta" and e.get("simulated") for e in livemod.read_log(log)):
+                store.set_meta(simulated=True)
+        others = [e["t"] for e in self._events(None, runs=False)]
+        if others:
+            spans.append((min(others), max(others)))
+        self.t_first = min(a for a, _ in spans) if spans else 0.0
+        self.t_last = max(b for _, b in spans) if spans else 0.0
+        self.settings["duration_s"] = self.t_last - self.t_first
         store.set_meta(devices=devices, nodes=sorted({n for n in nodes if n}), mode="replay",
                        experiment=self.folder.name, speeds=[0.25, 0.5, 1, 2, 5, 10, 30, 60])
 
-    def events(self):
-        """All events of the folder, merged in time order."""
-        streams = [run_events(p, **self.run_options) for p in self.sources["runs"]]
+    def events(self, start_t: float | None = None):
+        """All events of the folder, merged in time order; from ``start_t`` (UTC seconds) when given."""
+        merged = self._events(start_t)
+        return merged if start_t is None else (e for e in merged if e["t"] >= start_t)
+
+    def marks(self) -> list[dict]:
+        """The folder's marks in time order."""
+        if self._marks is None:
+            self._marks = [e for e in self._events(None, runs=False) if e["kind"] == "mark"]
+        return self._marks
+
+    def _events(self, start_t: float | None, runs: bool = True):
+        streams = [run_events(p, start_t=start_t, **self.run_options) for p in self.sources["runs"]] if runs else []
         streams += [_csv_events(p, "gpu", _parse_time("%Y/%m/%d %H:%M:%S.%f", self.testpc_utc_offset_s))
                     for p in self.sources["gpu"]]
         streams += [_csv_events(p, "perf", _parse_time("%m/%d/%Y %H:%M:%S.%f", self.testpc_utc_offset_s))
@@ -291,10 +334,43 @@ class Replay:
             elif key == "paused":
                 self.settings[key] = bool(value)
             elif key == "restart":
+                self._seek_to = None
                 self._restart.set()
+            elif key == "seek_s":
+                self.seek(float(value))
+            elif key == "seek_mark":
+                self.seek_mark(int(value))
             else:
                 raise ValueError(f"unknown setting '{key}'")
         return dict(self.settings)
+
+    def seek(self, when, lead_s: float = 15.0) -> float:
+        """Jump to a time: seconds from the first recorded sample, UTC seconds, ISO text or a datetime.
+        The ``lead_s`` before it are played at once, so the plots are not empty on arrival."""
+        from .dataset import as_utc_seconds
+
+        t = min(max(as_utc_seconds(when, self.t_first), self.t_first), self.t_last)
+        self._seek_to, self._lead_s = t, lead_s
+        self.position_s = self.settings["position_s"] = t - self.t_first
+        self._restart.set()
+        return t - self.t_first
+
+    def seek_mark(self, step: int = 1, level: str | None = None) -> dict | None:
+        """Jump to the next (``step=1``) or previous (``-1``) mark from where the replay is now; with
+        ``level`` only marks of that level count. Returns the mark, or None when there is none that way."""
+        now = self.t_first + self.position_s
+        near = 1e-6
+        if self._at_mark is not None and self._at_mark - 2.5 <= now <= self._at_mark + 0.5:
+            now, near = self._at_mark, 1.0      # still at the mark jumped to last: count from the mark itself
+        marks = [m for m in self.marks() if level is None or m.get("level") == level]
+        # marks within a second of each other count as one place
+        ahead = [m for m in marks if m["t"] > now + near] if step > 0 else [m for m in marks if m["t"] < now - near]
+        if not ahead:
+            return None
+        mark = ahead[0] if step > 0 else ahead[-1]
+        self.seek(mark["t"] - 2.0)       # two seconds before it, so the mark is seen arriving
+        self._at_mark = mark["t"] if step > 0 else min(m["t"] for m in marks if m["t"] > mark["t"] - 1.0)
+        return mark
 
     def start(self) -> "Replay":
         if not (self._thread and self._thread.is_alive()):
@@ -316,23 +392,27 @@ class Replay:
     def _loop(self) -> None:
         while not self._stop.is_set():
             self._restart.clear()
+            seek, self._seek_to = self._seek_to, None
             self.store.clear()
             self.store.push("replay", state="playing", log=False, t=0)
-            t_first = t_prev = None
-            for event in self.events():
+            t_prev = None
+            for event in self.events(None if seek is None else seek - self._lead_s):
                 if self._stop.is_set() or self._restart.is_set():
                     break
                 t = event["t"]
-                if t_first is None:
-                    t_first = t_prev = t
-                wait = (t - t_prev) / self.settings["replay_speed"]
+                if t_prev is None:
+                    t_prev = t
+                # what lies before the place asked for is played at once, as lead-in
+                wait = 0.0 if seek is not None and t < seek else (t - max(t_prev, seek or t_prev)) / self.settings["replay_speed"]
                 while (wait > 0 or self.settings["paused"]) and not (self._stop.is_set() or self._restart.is_set()):
                     step = min(wait, 0.05) if not self.settings["paused"] else 0.05
                     time.sleep(step)
                     if not self.settings["paused"]:
                         wait -= step
+                if self._stop.is_set() or self._restart.is_set():
+                    break                    # asked to go elsewhere while waiting: this event is not shown
                 t_prev = t
-                self.position_s = t - t_first
+                self.position_s = self.settings["position_s"] = t - self.t_first
                 data = {k: v for k, v in event.items() if k not in ("id", "t", "kind", "key")}
                 self.store.push(event["kind"], event.get("key", ""), t=t, log=False, **data)
             else:

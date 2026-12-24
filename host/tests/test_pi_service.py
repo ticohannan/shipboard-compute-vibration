@@ -199,7 +199,11 @@ def test_pi_run_file_holds_one_reading_per_pass_with_shared_stamps(cfg, lib, tmp
     pi.temp_reader().period_s = 0.1
     try:
         pi.handle(Frame(1, 16, 1, Msg.ARM, json.dumps({"run_id": "b1", "start_utc_ns": 0}).encode()))
-        time.sleep(0.65)
+        first = pi.temp_reader().passes
+        pi.temp_reader().wait_pass(first, timeout=5.0)
+        deadline = time.time() + 10
+        while time.time() < deadline and pi.temp_reader().passes < first + 6:      # six passes, however busy this computer is
+            time.sleep(0.02)
         pi.handle(Frame(1, 16, 2, Msg.STOP, b'{"stop_utc_ns":0}'))
         run = read_run((tmp_path / "data" / "run_b1_p000.rkr").read_bytes())
     finally:

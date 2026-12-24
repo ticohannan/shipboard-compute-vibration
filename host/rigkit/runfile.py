@@ -255,3 +255,55 @@ def scan_run(path, payload_types=(SAMPLES, TIME_PAIR, EVENT, END)):
                 return
             if struct.unpack("<I", tail)[0] == zlib.crc32(payload):
                 yield btype, stream, t_us, seq, flags, payload
+
+
+def index_run(path, cache: bool = True) -> tuple[dict, dict]:
+    """Header and block index of a run file, for reading any part of it without reading the rest.
+
+    The index holds, per block, its type, stream, node time, sequence number, flags, and the offset and
+    length of its payload. Building it reads only the 24-byte block headers. With ``cache`` it is kept
+    beside the file as ``<name>.idx.npz`` and reused while the file's size and time are unchanged.
+    """
+    import os
+    from pathlib import Path
+
+    path = Path(path)
+    stat = os.stat(path)
+    side = path.with_name(path.name + ".idx.npz")
+    if cache and side.exists():
+        try:
+            z = np.load(side, allow_pickle=False)
+            if int(z["size"]) == stat.st_size and int(z["mtime_ns"]) == stat.st_mtime_ns:
+                return json.loads(str(z["header"])), {k: z[k] for k in ("type", "stream", "t_us", "seq", "flags",
+                                                                       "offset", "length")}
+        except (OSError, ValueError, KeyError):
+            pass
+    rows = []
+    with open(path, "rb") as f:
+        start = f.read(8)
+        if start[:4] != MAGIC:
+            raise ValueError("not a run file (magic bytes differ)")
+        version, n = struct.unpack("<HH", start[4:8])
+        if version != VERSION:
+            raise ValueError(f"run file version {version}; this reader handles version {VERSION}")
+        header = json.loads(f.read(n).decode("utf-8"))
+        pos = 8 + n
+        while True:
+            head = f.read(24)
+            if len(head) < 24 or head[:2] != BLOCK_MAGIC or struct.unpack("<H", head[22:24])[0] != crc16(head[:22]):
+                break
+            _, btype, stream, length, t_us, seq, flags = HEAD.unpack(head[:22])
+            if pos + 28 + length > stat.st_size:
+                break
+            rows.append((btype, stream, t_us, seq, flags, pos + 24, length))
+            pos += 28 + length
+            f.seek(pos)
+    a = np.array(rows, dtype=np.int64).reshape(-1, 7)
+    index = {"type": a[:, 0].astype(np.uint8), "stream": a[:, 1].astype(np.uint8), "t_us": a[:, 2], "seq": a[:, 3],
+             "flags": a[:, 4].astype(np.uint16), "offset": a[:, 5], "length": a[:, 6]}
+    if cache:
+        try:
+            np.savez(side, header=json.dumps(header), size=stat.st_size, mtime_ns=stat.st_mtime_ns, **index)
+        except OSError:
+            pass                      # a read-only folder: the index is simply rebuilt next time
+    return header, index

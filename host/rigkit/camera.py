@@ -228,3 +228,90 @@ class CameraFeed:
                 log.close()
             with self._cond:
                 self._cond.notify_all()
+
+
+# ---- tag positions from recorded video: the small version of a camera's record --------------------------
+
+def detect_video(video, frames_csv=None, family: str = "tag36h11", every: int = 1):
+    """Find the tags in every ``every``-th frame of a recording. One row per tag and frame: frame number,
+    the frame's time (``utc_ns`` from ``<camera>_frames.csv``, written by ``CameraFeed``), tag id, centre
+    and mean side length in pixels."""
+    import pandas as pd
+
+    cv2 = _cv2()
+    times = {}
+    if frames_csv is not None:
+        listed = pd.read_csv(frames_csv)
+        times = dict(zip(listed["frame"].astype(int), listed["utc_ns"].astype("int64")))
+    cap = cv2.VideoCapture(str(video))
+    rows, k = [], 0
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if k % every == 0:
+                for tag in detect_tags(frame, family):
+                    rows.append({"frame": k, "utc_ns": times.get(k, 0), "tag": tag["id"], "cx_px": tag["centre"][0],
+                                 "cy_px": tag["centre"][1], "side_px": tag["side_px"]})
+            k += 1
+    finally:
+        cap.release()
+    return pd.DataFrame(rows, columns=["frame", "utc_ns", "tag", "cx_px", "cy_px", "side_px"])
+
+
+def camera_axes(mount: dict | None):
+    """Unit vectors of the picture's right and down directions and of the viewing direction, in the axes
+    of the frame the camera is mounted in. Needs the mount's ``position_m`` and ``look_at_m``; ``up``
+    (default +z of that frame) says which way the top of the picture points. None when not known."""
+    if not mount or mount.get("position_m") is None or mount.get("look_at_m") is None:
+        return None
+    forward = np.asarray(mount["look_at_m"], dtype=float) - np.asarray(mount["position_m"], dtype=float)
+    up = np.asarray(mount.get("up") or [0, 0, 1], dtype=float)
+    right = np.cross(forward, up)
+    if np.linalg.norm(forward) < 1e-9 or np.linalg.norm(right) < 1e-9:
+        return None
+    forward, right = forward / np.linalg.norm(forward), right / np.linalg.norm(right)
+    return right, np.cross(forward, right), forward
+
+
+def tag_table(raw, cfg: dict | None, camera_id: str):
+    """Tag movement from the rows of ``detect_video``.
+
+    For every tag: movement of its centre from its median position, in pixels (right, down); in
+    millimetres where the tag's printed size is known, scaled by that tag's own median size in the
+    picture; and along the axes of the frame the camera is mounted in (``d<axis>_<frame>_mm``) where the
+    camera's position and viewing point are in the configuration. One camera sees movement across its
+    view only: movement along the viewing direction is not in these columns. ``toward_camera_percent``
+    is the tag's growth in the picture, which is that movement as a share of the distance to the tag.
+
+    Sizes and names come from the camera's settings: ``tags: {"3": {"label": "gpu_end", "size_mm": 20}}``,
+    or ``tag_size_mm`` for all tags of that camera.
+    """
+    dev = (cfg or {}).get("devices", {}).get(camera_id, {})
+    settings, mount = dev.get("settings", {}), dev.get("mount") or {}
+    named = {str(k): v for k, v in (settings.get("tags") or {}).items()}
+    axes = camera_axes(mount)
+    frame_name = mount.get("frame", "case")
+    out = raw.copy()
+    out["label"] = [named.get(str(t), {}).get("label", "") for t in out["tag"]]
+    for col in ("dx_px", "dy_px", "dx_mm", "dy_mm", "toward_camera_percent"):
+        out[col] = np.nan
+    world = [f"d{a}_{frame_name}_mm" for a in "xyz"]
+    for col in world:
+        out[col] = np.nan
+    for tag, rows in out.groupby("tag").groups.items():
+        g = out.loc[rows]
+        cx, cy, side = g["cx_px"].median(), g["cy_px"].median(), g["side_px"].median()
+        dx, dy = g["cx_px"] - cx, g["cy_px"] - cy
+        out.loc[rows, "dx_px"], out.loc[rows, "dy_px"] = dx, dy
+        out.loc[rows, "toward_camera_percent"] = 100.0 * (g["side_px"] / side - 1.0) if side else np.nan
+        size_mm = named.get(str(tag), {}).get("size_mm", settings.get("tag_size_mm"))
+        if size_mm and side:
+            mm = float(size_mm) / side
+            out.loc[rows, "dx_mm"], out.loc[rows, "dy_mm"] = dx * mm, dy * mm
+            if axes is not None:
+                moved = np.outer(dx * mm, axes[0]) + np.outer(dy * mm, axes[1])
+                for k, col in enumerate(world):
+                    out.loc[rows, col] = moved[:, k]
+    return out

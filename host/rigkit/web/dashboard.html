@@ -92,6 +92,10 @@ body.show .grid.nodes, body.show .grid.tiles { grid-template-columns: repeat(aut
   <span id="replayctl" hidden>
     <label>Speed <select data-set="replay_speed"></select></label>
     <button id="restart">Restart</button>
+    <button id="prevmark" title="Jump to the mark before this place">&#9664; mark</button>
+    <button id="nextmark" title="Jump to the next mark">mark &#9654;</button>
+    <input type="range" id="seek" min="0" max="1" step="0.1" value="0" style="width:min(36vw,520px)" aria-label="Place in the recording">
+    <span class="mono" id="seeklabel" style="color:var(--ink2);font-size:12px"></span>
   </span>
   <label class="livectl2" title="Idle loggers sample without recording, so the plots and the live signal work before a run"><input type="checkbox" id="preview"> Preview before a run</label>
   <button id="pause">Pause</button>
@@ -337,14 +341,21 @@ function syncControls() {
   if (controls && !replay && !document.body.classList.contains("show")) $("markh").hidden = $("marks").hidden = false;
   document.querySelectorAll(".tog").forEach(el => el.style.display = controls && !replay && !el.hidden ? "" : "none");
   const per = v => v < 1 ? (1 / v) + " per s" : v == 1 ? "every 1 s" : "every " + v + " s";
-  document.querySelectorAll("select[data-set]").forEach(sel => { const k = sel.dataset.set; if (k === "replay_speed") fillSelect(sel, meta.speeds || [1], v => v + "\u00D7", settings[k]); else if (k === "live_rate_hz") fillSelect(sel, meta.live_rates_hz || [50], v => v + " Hz", settings[k]); else fillSelect(sel, meta.periods_s || [1], per, settings[k]); });
+  document.querySelectorAll("select[data-set]").forEach(sel => { const k = sel.dataset.set; if (k === "replay_speed") fillSelect(sel, meta.speeds || [1], v => v + "\u00D7", settings[k]); else if (k === "live_rate_hz") fillSelect(sel, meta.live_rates_hz || [50], v => v >= 100000 ? "full rate, snapshots" : v >= 1000 ? v / 1000 + " kHz" : v + " Hz", settings[k]); else fillSelect(sel, meta.periods_s || [1], per, settings[k]); });
   $("pause").textContent = settings.paused ? "Resume" : "Pause";
+  if (replay && !seeking) { $("seek").max = Math.max(settings.duration_s || 1, 1); $("seek").value = settings.position_s || 0;
+    $("seeklabel").textContent = dur(settings.position_s || 0) + " of " + dur(settings.duration_s || 0); }
   $("preview").parentElement.hidden = replay; if (document.activeElement !== $("preview")) $("preview").checked = !!settings.preview;
 }
 document.querySelectorAll("select[data-set]").forEach(sel => sel.addEventListener("change", () => post({ [sel.dataset.set]: +sel.value })));
 $("pause").addEventListener("click", () => post({ paused: !settings.paused }));
 $("preview").addEventListener("change", () => post({ preview: $("preview").checked }));
 $("restart").addEventListener("click", () => post({ restart: true }));
+$("prevmark").addEventListener("click", () => post({ seek_mark: -1 }));
+$("nextmark").addEventListener("click", () => post({ seek_mark: 1 }));
+let seeking = false;
+$("seek").addEventListener("input", () => { seeking = true; $("seeklabel").textContent = dur(+$("seek").value) + " of " + dur(settings.duration_s || 0); });
+$("seek").addEventListener("change", () => { post({ seek_s: +$("seek").value }); setTimeout(() => { seeking = false; }, 800); });
 $("metric").addEventListener("change", () => { dirty = true; }); $("span").addEventListener("change", () => { dirty = true; });
 
 function reset() { for (const k in sensors) delete sensors[k]; $("sensors").innerHTML = ""; for (const k in nodes) delete nodes[k]; $("nodes").innerHTML = ""; pc.tiles = {}; $("pc").innerHTML = ""; charts.length = 0; $("linkh").hidden = $("links").hidden = true; marks.length = 0; $("markh").hidden = $("marks").hidden = true; }
