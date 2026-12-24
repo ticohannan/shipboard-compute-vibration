@@ -351,6 +351,20 @@ def session_report(folder, path=None, thorough: bool = False, title: str | None 
                             for d, v in cfg.get("devices", {}).items() if isinstance(v, dict) and d in ds.streams])
     sections.append(("Configuration", f'<div class="card"><p>Experiment: {esc(cfg.get("experiment", {}).get("name", ""))}. '
                      f'{esc(cfg.get("experiment", {}).get("description", ""))}</p>' + table_html(devices) + "</div>"))
+    try:   # the rig as the session's frozen configuration describes it; the same drawings are in rig.html
+        from . import views
+        from .library import Library as _Library
+
+        drawn = views.overview_svg(cfg, _Library()) + "".join(
+            views.line_svg(cfg, k) for k, v in cfg.get("links", {}).items() if v.get("type") == "rs485")
+        if cfg.get("power"):
+            drawn += views.power_svg(cfg) + views.ground_svg(cfg)
+        views.save_views(cfg, folder / "rig.html")
+        sections.append(("The rig as configured", '<div class="card" style="overflow-x:auto"><p class="sub">Drawn from this session\'s '
+                         'configuration: what was planned, not what was measured. Pin maps, wiring list and placement are in '
+                         '<code>rig.html</code> in the session folder.</p>' + views.inline(drawn) + "</div>"))
+    except Exception:   # a configuration that cannot be drawn must not cost the report
+        pass
     name = title or f"Session {folder.name}"
     subtitle = f"{start.strftime('%Y-%m-%d %H:%M:%S')} UTC, {ds.duration_s:.0f} s. Report written {pd.Timestamp.now(tz='UTC').strftime('%Y-%m-%d %H:%M')} UTC."
     out = Path(path) if path else folder / "report.html"

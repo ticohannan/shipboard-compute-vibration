@@ -206,6 +206,7 @@ def test_session_report_is_one_file_with_everything_in_it(made, tmp_path):
         assert f"<h2>{heading}</h2>" in text, heading
     assert text.count("data:image/png;base64,") == 3
     assert "http://" not in text and "https://" not in text and "<script" not in text      # nothing fetched from outside
+    assert "<h2>The rig as configured</h2>" in text and (path.parent / "rig.html").stat().st_size > 10000
     assert (folder / "report.json").exists()
     assert report.table_html(None).startswith("<p") and "&lt;b&gt;" in report.page("<b>", [("x", "y")])
 

@@ -191,10 +191,15 @@ Points of the design:
 
 ## 6. Connection views
 
-All three are generated from the configuration, so they cannot disagree with it.
+All are generated from the configuration, so they cannot disagree with it.
 
 - **Overview** (`diagram.overview_svg`), for anyone: one box per node with its buses and sensors, one line per link with addresses and the termination ends. Shown in section 2.
 - **Pin map** (`diagram.pinmap_svg`), for the technician: the board header from above, every used pin coloured by bus type and labelled with bus, signal and device; free pins white; a pin with two users outlined in red.
+- **Control bus** (`views.line_svg`): the stations of an RS485 link in the order they are listed, which is their order along the cable, with address, port, transceiver and termination; termination away from an end is marked.
+- **Power** (`views.power_svg`): the supplies as a tree, what each feeds, the fuse on each branch, typical and peak current against the rating.
+- **Grounds** (`views.ground_svg`): the groups of grounds that are joined, which reach earth, every connection to keep open (marked when closing it would make a loop) and any loop found.
+- **What changes** (`views.rewiring_table`): between two configurations, each wire to remove, move or add, and the RS485 station settings that differ: the sheet for rewiring a bench.
+- **One page** (`views.save_views`, or `python -m rigkit.views config.json rig.html [--against old.json]`): all drawings, the pin maps, the wiring list, placement and the entries still assumed, in one HTML file with no outside resources. It can be made again at any time from a session's frozen `config.json`; the session report includes the drawings and writes `rig.html` beside itself. These show the rig as planned, not as measured.
 - **Wiring list** (`diagram.wiring_table`): one row per wire with node pin, signal, device, device pin, the components on that wire, and a tick column. The notebook saves it as CSV, with the drawings as SVG, for printing.
 
 ![Pin map of Teensy B generated from the example configuration](img/pins_teensy_b.svg)
@@ -814,7 +819,8 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Live collector, dashboard page, replay, marks | Version 1 | 21 tests: simulated nodes, the firmware's node code during a run, a silent test PC, recorded files | No |
 | Camera feed and recording with read-time stamps | Version 1 | Synthetic frames | No |
 | Reduced live signal and preview (section 13.1) | Version 1, in firmware and Python node | 12 tests on both | No |
-| Power section: budget, ground groups and loops, open connections | Version 1 | 8 tests on the example configuration; notebook section 3.6 | No rig wired to such a plan yet |
+| Power section: budget, ground groups and loops, open connections | Version 1 | 8 tests on the example configuration; notebook section 3.6 |  No rig wired to such a plan yet |
+| Views: bus, power and ground drawings, rewiring list, one-page viewer, drawings in the session report | Version 1 | 4 tests on the example configuration; rendered and looked at | No rig wired to such a plan yet |
 | PPS edges on the loggers: capture, run file block, clock from the edges, time marks measured against them, board row | Version 1, in firmware and Python node | 12 tests: the same checks on the firmware's node code and on the Python node with a pretend GPS, edges that come too soon, known clock errors in made-up data and in the practice session, the configuration checks, the board row | No: interrupt latency, the edge on a long wire and the Pi's send delay are not measured |
 | Faster bulk path for Teensy data | No | | |
 

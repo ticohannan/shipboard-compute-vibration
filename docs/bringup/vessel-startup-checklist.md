@@ -13,7 +13,7 @@ Bring a printed copy and tick each line. Write the time beside each section; the
 3. Firmware on both loggers, the Pi service and the test PC agent are from the same commit as the laptop's copy of the repository; note the commit.
 4. Cards in the loggers and the Pi are empty or offloaded and certified (section 13); the laptop's disk and the external drive have room for the planned runs (section 5).
 5. The Pi's packages and time setup are done while it still has internet (`host/pi/README.md`).
-6. Packed: spare cards, spare fuses, spare bus cable and network cables, RS485 modules, a meter, a USB power meter, tape and cable ties, insulating mounts, the printed wiring list and pin maps (section 3), this checklist.
+6. Packed: spare cards, spare fuses, spare bus cable and network cables, RS485 modules, a meter, a USB power meter, tape and cable ties, insulating mounts, the printed page `rig.html` for the trial's configuration (section 3.6: bus, power, grounds, pin maps, wiring list), this checklist.
 7. Windows updates on the test PC and the laptop are done and paused; sleep and hibernation are off on both.
 
 ## B. Placing and fastening

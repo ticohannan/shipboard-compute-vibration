@@ -24,6 +24,8 @@ print(power.report_text(cfg))
 
 It lists each source with the current its loads add up to, the groups of grounds that are joined and whether each reaches earth, any ground loop (a connection that closes a ring, with the ring), and the connections that must stay open, marked where closing one would make a loop. `config.validate` reports a load on an unknown source, a fuse below its load's peak current, and a source loaded above its rating.
 
+The same plan as pictures: notebook section 3.6, or `python -m rigkit.views <config.json> rig.html` from `host/`, which writes one page with the bus, the power tree, the grounds, the pin maps and the wiring list. Add `--against <old.json>` for a list of every wire to remove, move or add between two configurations.
+
 The example configuration carries such a section with assumed values.
 
 ## 2. Rules
