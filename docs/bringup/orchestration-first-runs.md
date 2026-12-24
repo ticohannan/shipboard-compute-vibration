@@ -27,6 +27,8 @@ Other plans this one leans on: the sensor guides in this folder for each part, `
 7. Type a note into the events panel: it appears in the list and as a line on every time plot.
 8. Section 13.2: the replay page plays the practice session; speed, pause and restart work.
 9. `?view=show` on a second screen: no menus, readable from across a room.
+10. Section 12.3: the stuck sensor and the silent logger appear as alarms at the top of the page, with sound, and go when the faults are cleared. Tap a one-tap button: it shows in the events list and in the conditions log of section 12.1.
+11. Section 13: the offload table shows every copy as good; sections 13.5 to 13.13 run on the made-up session, the transmissibility cell finds the resonance that `truth` names, and `report.html` opens in the browser with no network.
 
 ## 1. One logger, laptop as bus master
 
@@ -93,5 +95,55 @@ Follow the part guides first, so each sensor is known to work with its bring-up 
 8. Section 12.0, live spectrum, "as recorded" on one vibration sensor during a short run: the snapshot spectrum shows the same strongest line as check 7, and the run still has no flagged blocks. If it has, the full-rate snapshots cost too much during a run on this logger: note it.
 9. Section 13.4: a CSV export at 1 kHz opens in a spreadsheet, and a `.mat` export loads in MATLAB. With video recorded, put a ruler beside one tag, move the tag a known distance, and compare with `dx_mm` in `tags.csv`.
 10. Change one value and start the next session (section 14): the session log lists exactly that change.
+
+## 7. Trust, failures and analysis
+
+Each check names what to note; none of these has run on hardware.
+
+**Power loss (one logger on the bench, a card that can be spared).**
+
+1. Start a run, wait a minute, pull the logger's power, wait ten seconds, power it again. Without anything being sent, its status shows `running`, `resumes` 1 and `part` 1, and the page has one error mark for the restart.
+2. Stop the run and get the files off (section 13). The first part is reported as cut short and sound up to the cut; note how many seconds before the cut it ends (expected: at most the 5 s between syncs) and how large the file is (a preallocated part keeps its allocated size).
+3. The quality check places the second part after the first with a hole of about the off time. Note the hole against a stopwatch.
+4. Repeat with the card nearly full, and once with power pulled twice in quick succession.
+5. A two-hour run with the 5 s sync on: no flagged blocks. If there are, the sync disturbs sampling on this card: note the count, lengthen `syncPeriodUs` and repeat.
+
+**Laptop loss.**
+
+6. During a run, restart the notebook's kernel. Sections 1, 2, 4, then 12.2: it names the run and its loggers. Section 12.0 again: the page shows the earlier events and carries on.
+7. During a run, unplug the laptop from the bus for a minute (with the Pi as bus master): the loggers keep their time marks from the Pi and the run has no hole.
+
+**Offload.**
+
+8. A card with a two-hour run through `offload.from_card`: note the time for copy, read-back and block check, and that `offload.verify` passes afterwards. Give a second place and check both copies.
+9. `offload.erase_verified` without `confirm`: it lists what it would delete and deletes nothing. With one copy renamed away it lists nothing for that file.
+
+**Quality check.**
+
+10. On the first real session: every finding is either explained or a real fault. Note each limit that is wrong for this rig (`quality.LIMITS`) and set it: the rate tolerance against the sensors' real rates, the spike limit, the clock scatter with GPS time marks.
+11. Unplug one sensor's cable for ten seconds during a run: the page raises the stuck alarm, and the quality check reports the flat stretch or the gap.
+
+**Alarms.**
+
+12. Set each default limit for the rig: temperature limits per probe, the card-space time, the GPU temperature. Warm one probe by hand past a lowered limit: the alarm comes after its hold time, with sound on the laptop's browser, and clears after the probe cools.
+13. Tap an accelerometer hard enough to reach the end of its range: the range alarm comes and goes.
+
+**Sync.**
+
+14. Knock on the case five times, two seconds apart, during a run. `synccheck.tap_alignment`: note each logger's mean offset and spread. This is the measured alignment between the two Teensys; compare it with the clock fits' scatter.
+15. Switch a lamp on and off in view of both cameras: note the offset between them.
+
+**Motion and analysis.**
+
+16. With the rig at rest: `motion.motion_table` gives roll and pitch near the measured tilt and heave near zero; note the heave it reports at rest (its noise floor).
+17. Tilt the case by a measured angle and hold: the roll or pitch mean follows; note the error.
+18. `analysis.transmissibility` between two accelerometers on the same stiff part: gain near 1 and coherence near 1 up to the first resonance. Note the frequency above which coherence falls.
+19. A reference pass of the load at rest gives the error rate at rest for `failure_rate_by_level`; note it with its interval.
+
+**Series and report.**
+
+20. A series of three two-minute steps with one changed setting: three sessions, each with its parent and its change in the log, each with its own run on the loggers.
+21. `report.session_report` on a two-hour session: note the time it takes and the file's size, and open it on a computer without this software.
+22. `compose.video` for 30 s around a tap: the trace shows the tap in the frame in which the hand is seen to strike, to within the cameras' delay. Note the delay.
 
 Prepared with assistance from AI.

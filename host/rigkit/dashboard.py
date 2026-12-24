@@ -117,6 +117,8 @@ class Dashboard:
                     if self.path == "/mark":
                         if not hasattr(board.source, "mark"):
                             return self._json(400, {"error": "marks are added during a live session"})
+                        if "button" in changes:                      # one of the operator's one-tap buttons
+                            return self._json(200, {"mark": board.source.press(int(changes["button"]))})
                         return self._json(200, {"mark": board.source.mark(changes["text"], changes.get("level", "note"))})
                     self._json(200, {"settings": board.source.set(**changes)})
                 except (TypeError, ValueError, KeyError) as exc:
@@ -190,19 +192,29 @@ def camera_feeds(cfg: dict, lib, store=None, simulate: bool = False, record_fold
 
 
 def start_live(rig, folder, testpc=None, links=None, cameras: bool = False, record_video: bool = False, title: str | None = None,
-               host: str = "127.0.0.1", port: int = 8050, remote_control: bool = False, **settings) -> LiveSession:
+               host: str = "127.0.0.1", port: int = 8050, remote_control: bool = False, conditions=None,
+               **settings) -> LiveSession:
     """Start the collector, the camera feeds and the page for a session folder.
 
     Events are also written to ``<folder>/live.jsonl``. ``settings`` are the collector's
     (``stats_period_s=2`` and so on) and can be changed later with ``.set(...)`` or from the page.
     ``links`` is a ``rigkit.heartbeat.Board`` whose rows the page then shows. ``cameras=True`` needs OpenCV; ``record_video=True`` also writes ``<folder>/video/<camera>.avi``
-    with a time for every frame.
+    with a time for every frame. ``conditions`` is a ``rigkit.conditions.ConditionLog``: the page's one-tap
+    buttons and typed notes are then entered there too, with their time, as operations.
+
+    Calling it again for the same folder (after the notebook was restarted during a run, say) carries on:
+    the events already in ``live.jsonl`` are shown again and new ones are added after them.
     """
     from . import live
 
     folder = Path(folder)
     store = live.LiveStore(log_path=folder / "live.jsonl")
-    collector = live.Collector(rig, store, testpc=testpc, folder=folder, settings=settings or None, links=links)
+    earlier = store.reload()
+    collector = live.Collector(rig, store, testpc=testpc, folder=folder, settings=settings or None, links=links,
+                               conditions=conditions)
+    if earlier:
+        collector.mark(f"display started again; {earlier} earlier events of this session shown from its log", "note",
+                       key="display")
     feeds = []
     if cameras:
         video = folder / "video" if record_video else None

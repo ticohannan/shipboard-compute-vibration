@@ -38,6 +38,8 @@ class Node:
         self.config_text = bytearray()
         self.config_sha = None
         self.dropped_samples = 0
+        self.resumes = 0          # how often the current run was taken up again after a restart
+        self.part = 0             # number of the run's part file being written
         self._sync_latch: dict[int, int] = {}
         self._pairs: list[tuple[int, int]] = []
         self._t0 = time.monotonic()
@@ -155,7 +157,32 @@ class Node:
     def status(self) -> dict:
         return {"state": self.state, "run_id": self.run_id, "local_us": self.local_us(),
                 "storage_free": self.storage_free(), "dropped_samples": self.dropped_samples,
-                "time_pairs": len(self._pairs)}
+                "time_pairs": len(self._pairs), "resumes": self.resumes, "part": self.part}
+
+    MAX_RESUMES = 50
+
+    def resume_run(self) -> bool:
+        """Call when the node starts. If it stopped while recording (the marker file ``run.state`` is
+        there), it goes on recording the same run in a new part file, as the firmware does. The clock
+        of a restarted node begins again, so the new part says in its header that it is a resumption."""
+        size = self.file_size("run.state")
+        if not size or self.state != "idle":
+            return False
+        try:
+            marker = json.loads(self.file_read("run.state", 0, size))
+            run_id, resumes = marker["run_id"], int(marker.get("resumes", 0)) + 1
+        except (ValueError, KeyError, TypeError):
+            run_id, resumes = None, 0
+        if not run_id or resumes > self.MAX_RESUMES or not self.devices:
+            self.file_delete("run.state")
+            return False
+        names = set(self.file_names())
+        self.part = next(n for n in range(1000) if f"run_{run_id}_p{n:03d}.rkr" not in names)
+        self.run_id, self.resumes, self.start_utc_ns = run_id, resumes, 0
+        self.file_write("run.state", json.dumps({"run_id": run_id, "resumes": resumes}).encode())
+        self.state = "running"
+        self.start_run()
+        return True
 
     # files: a dict by default; a subclass may keep them in a folder
     def file_names(self) -> list[str]:
@@ -243,6 +270,9 @@ class Node:
                 return Status.BUSY, b"already armed or running"
             args = json.loads(payload)
             self.run_id, self.start_utc_ns = args["run_id"], args.get("start_utc_ns", 0)
+            self.resumes = self.part = 0
+            if args.get("resume", 1):       # the marker that lets a restarted node take the run up again
+                self.file_write("run.state", json.dumps({"run_id": self.run_id, "resumes": 0}).encode())
             self.state = "running"
             self.start_run()
             return Status.OK, b""
@@ -250,6 +280,7 @@ class Node:
             if self.state != "idle":
                 self.stop_run()
             self.state = "idle"
+            self.file_delete("run.state")
             return Status.OK, b""
         if mtype == Msg.SELFTEST:
             args = json.loads(payload)

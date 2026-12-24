@@ -62,6 +62,7 @@ class HostHal : public Hal {
     return wr != nullptr;
   }
   bool fileAppend(const uint8_t *d, uint32_t n) override { return wr && fwrite(d, 1, n, wr) == n; }
+  bool fileSync() override { return !wr || fflush(wr) == 0; }
   bool fileClose() override {
     if (!wr) return false;
     bool ok = fclose(wr) == 0;
@@ -159,6 +160,7 @@ int main(int argc, char **argv) {
   int address = 2;
   std::string name = "node";
   uint32_t partBytes = 0;
+  uint64_t syncUs = 0;
   hal.dir = ".";
   for (int i = 1; i + 1 < argc; i += 2) {
     std::string a = argv[i];
@@ -166,15 +168,18 @@ int main(int argc, char **argv) {
     else if (a == "--name") name = argv[i + 1];
     else if (a == "--dir") hal.dir = argv[i + 1];
     else if (a == "--part-bytes") partBytes = (uint32_t)strtoul(argv[i + 1], nullptr, 10);
+    else if (a == "--sync-us") syncUs = strtoull(argv[i + 1], nullptr, 10);
     else if (a == "--clock-ppm") hal.clockPpm = atof(argv[i + 1]);
   }
   static Node node(hal, (uint8_t)address, name.c_str());
   if (partBytes) node.partBytes = partBytes;
+  if (syncUs) node.syncPeriodUs = syncUs;
 
   uint32_t size;
   if (hal.fileSize("node.json", &size) && size < 16384) {  // a stored configuration is loaded at boot
     std::vector<uint8_t> text(size);
     if (hal.fileRead("node.json", 0, text.data(), (int)size) == (int)size) node.loadConfig((const char *)text.data(), size);
+    node.resumeRun();
   }
 
   pollfd pfd{0, POLLIN, 0};

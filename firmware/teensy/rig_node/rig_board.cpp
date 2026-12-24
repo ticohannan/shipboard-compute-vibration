@@ -259,6 +259,12 @@ class TeensyHal : public Hal {
     fill = 0;
     return ok;
   }
+  // Writes the buffered bytes and the file's length to the card, so that a power loss costs only what
+  // came after. Without it a preallocated file shows no valid data until it is closed.
+  bool fileSync() override {
+    if (!wrOpen) return true;
+    return (fill == 0 || flush()) && wr.sync();
+  }
   bool fileClose() override {
     if (!wrOpen) return false;
     bool ok = fill == 0 || flush();
@@ -579,6 +585,7 @@ void setup() {
   if (hal.fileSize("node.json", &size) && size <= sizeof(bootConfig) &&
       hal.fileRead("node.json", 0, (uint8_t *)bootConfig, (int)size) == (int)size) {
     node->loadConfig(bootConfig, size);
+    node->resumeRun();
   }
 
   Serial1.addMemoryForRead(serialRx, sizeof(serialRx));

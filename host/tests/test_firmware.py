@@ -268,3 +268,54 @@ def test_firmware_preview_samples_without_writing(rig):
     rig.bus.request_json(2, Msg.STOP, {"stop_utc_ns": 0})
     run = read_run((rig.folder / "teensy_a" / "run_pv_p000.rkr").read_bytes())
     assert run.problems == [] and run.summary().blocks_flagged_lost.sum() == 0
+
+
+def test_firmware_takes_a_run_up_again_after_losing_power(emulator, cfg, lib, tmp_path):
+    """The node's program is killed while it records and started again on the same card folder: it goes on
+    recording the same run in a new part file without being asked, and STOP ends it as usual."""
+    from rigkit.dataset import Dataset
+
+    folder = tmp_path / "teensy_a"
+    folder.mkdir()
+    command = [str(emulator), "--address", "2", "--name", "teensy_a", "--dir", str(folder), "--sync-us", "100000"]
+
+    def connect():
+        transport = PipeTransport([command])
+        return transport, Rig(cfg, lib, Bus(transport, address=16, timeout=2.0))
+
+    transport, rig = connect()
+    rig.push_config("teensy_a")
+    rig.time_sync(count=3, interval_s=0.05)
+    rig.bus.request_json(2, Msg.ARM, {"run_id": "pw", "start_utc_ns": time.time_ns() + 100_000_000})
+    time.sleep(1.0)
+    first = rig.bus.request_json(2, Msg.STATUS)
+    assert first["state"] == "running" and first["resumes"] == 0 and (folder / "run.state").exists()
+    transport._procs[0].kill()                                  # the power goes
+    transport._procs[0].wait()
+    time.sleep(0.4)                                             # stays off for a moment
+    transport, rig = connect()                                  # and comes back: nobody sends ARM
+    time.sleep(0.6)
+    status = rig.bus.request_json(2, Msg.STATUS)
+    assert status["state"] == "running" and status["run_id"] == "pw" and status["resumes"] == 1 and status["part"] == 1
+    assert status["time_pairs"] == 0 and status["start_unsynced"] is True     # its clock began again: marks are needed
+    rig.time_sync(count=3, interval_s=0.05)
+    time.sleep(0.5)
+    rig.bus.request_json(2, Msg.STOP, {"stop_utc_ns": 0})
+    assert not (folder / "run.state").exists()                  # stopped on purpose: nothing to resume next time
+    transport.close()
+    cut, resumed = read_run((folder / "run_pw_p000.rkr").read_bytes()), read_run((folder / "run_pw_p001.rkr").read_bytes())
+    assert cut.header["resumed"] == 0 and resumed.header["resumed"] == 1 and resumed.header["part"] == 1
+    assert sum(len(b) for b in cut.blocks) > 50 and cut.end is None            # cut off, and readable up to the cut
+    assert resumed.end is not None and any("resumed after restart" in text for _, text in resumed.events)
+    ds = Dataset(tmp_path, cfg=cfg)
+    assert ds.resumed == {"teensy_a": 1} and ds.problems == []
+    table = ds.devices().set_index("device")
+    assert table.loc["acc_0", "files"] == 2 and 1.5 < ds.duration_s < 6
+    whole = ds.read("acc_0")
+    gap = np.diff(whole.t).max()
+    assert 0.35 < gap < 3.0 and np.all(np.diff(whole.t) > 0)   # one hole where the power was off, and time runs on
+    assert abs(whole.t[0] - time.time()) < 60 and abs(whole.t[-1] - time.time()) < 60
+    transport, rig = connect()                                  # a third start: no marker, so it stays idle
+    time.sleep(0.3)
+    assert rig.bus.request_json(2, Msg.STATUS)["state"] == "idle"
+    transport.close()

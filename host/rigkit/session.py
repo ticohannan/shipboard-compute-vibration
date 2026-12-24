@@ -69,3 +69,36 @@ def new_session(cfg: dict, root, name: str | None = None, parent: Session | None
 def latest_session(root) -> Session | None:
     folders = sorted(p for p in Path(root).glob("*") if (p / "config.json").exists())
     return Session(folders[-1]) if folders else None
+
+
+def reattach(root, rig) -> tuple[Session, dict] | None:
+    """Pick up a run that is still recording, after this computer or its notebook was restarted.
+
+    Asks the loggers what they are recording and opens that run's session folder under ``root`` (a run
+    is named after its session folder). Returns the session and the loggers' status, or None when
+    nothing is recording. Nothing is sent that changes a logger. Raises FileNotFoundError when the
+    loggers record a run whose folder is not under ``root``.
+    """
+    running = rig.running()
+    if not running:
+        return None
+    run_ids = sorted({s.get("run_id") for s in running.values()})
+    folder = Path(root) / str(run_ids[0])
+    if len(run_ids) > 1 or not (folder / "config.json").exists():
+        raise FileNotFoundError(f"the loggers are recording {run_ids}, and no session folder {folder} with a "
+                                f"configuration is here; point root at the folder that holds it")
+    session = Session(folder)
+    import hashlib
+
+    from .rig import node_view
+
+    cfg = session.config
+
+    def expected(node: str) -> str:       # what the node holds when it was given this session's configuration
+        text = json.dumps(node_view(cfg, node), sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(text).hexdigest()
+
+    session.log("reattached", run_id=run_ids[0], nodes=sorted(running),
+                resumes={n: s.get("resumes", 0) for n, s in running.items()},
+                config_matches={n: rig.node_config_hash(n) == expected(n) for n in running})
+    return session, running

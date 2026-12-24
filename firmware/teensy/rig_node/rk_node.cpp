@@ -176,11 +176,12 @@ int Node::dispatch(uint8_t type, const uint8_t *p, int n, uint64_t tUs, uint8_t 
     case M_STATUS:
       return json("{\"state\":\"%s\",\"run_id\":%s%s%s,\"local_us\":%llu,\"storage_free\":%llu,"
                   "\"dropped_samples\":%lu,\"time_pairs\":%d,\"frame_errors\":%lu,\"io_errors\":%lu,"
-                  "\"start_unsynced\":%s,\"streams\":%d}",
+                  "\"start_unsynced\":%s,\"streams\":%d,\"resumes\":%lu,\"part\":%lu}",
                   state(), runId_[0] ? "\"" : "", runId_[0] ? runId_ : "null", runId_[0] ? "\"" : "",
                   (unsigned long long)hal_.micros64(), (unsigned long long)hal_.storageFree(),
                   (unsigned long)dropped_, pairCount_, (unsigned long)frameErrors_, (unsigned long)ioErrors_,
-                  startUnsynced_ ? "true" : "false", hal_.streamCount());
+                  startUnsynced_ ? "true" : "false", hal_.streamCount(), (unsigned long)resumes_,
+                  (unsigned long)partIndex_);
 
     case M_TIME_SYNC:
       if (n >= 2) { latchId_ = get16(p); latchUs_ = tUs; latched_ = true; }
@@ -244,6 +245,8 @@ int Node::dispatch(uint8_t type, const uint8_t *p, int n, uint64_t tUs, uint8_t 
       startUnsynced_ = !(startUtcNs_ && utcToLocal(startUtcNs_, &startLocalUs_));
       if (startUnsynced_) startLocalUs_ = hal_.micros64();  // no time marks yet: start now and say so in M_STATUS
       stopLocalUs_ = 0;
+      resumes_ = 0;
+      resumeWanted_ = jsonGetNum(js, jsEnd, "resume", 1) != 0;
       run_ = R_ARMED;
       return 0;
     }
@@ -268,6 +271,7 @@ int Node::dispatch(uint8_t type, const uint8_t *p, int n, uint64_t tUs, uint8_t 
       }
       if (run_ == R_RUNNING) endRun();
       run_ = R_IDLE;
+      hal_.fileDelete("run.state");  // stopped on purpose: nothing to take up again after a restart
       return 0;
     }
 
@@ -425,11 +429,11 @@ bool Node::openPart() {
   static char head[2048];
   int o = snprintf(head, sizeof(head),
                    "{\"node\":\"%s\",\"run_id\":\"%s\",\"config_sha256\":%s%s%s,\"start_utc_ns\":%llu,"
-                   "\"start_local_us\":%llu,\"start_unsynced\":%s,\"part\":%lu,\"clock\":\"local_us\","
+                   "\"start_local_us\":%llu,\"start_unsynced\":%s,\"part\":%lu,\"resumed\":%lu,\"clock\":\"local_us\","
                    "\"firmware\":\"%s\",\"streams\":[",
                    name, runId_, configSha_[0] ? "\"" : "", configSha_[0] ? configSha_ : "null",
                    configSha_[0] ? "\"" : "", (unsigned long long)startUtcNs_, (unsigned long long)startLocalUs_,
-                   startUnsynced_ ? "true" : "false", (unsigned long)partIndex_, FIRMWARE);
+                   startUnsynced_ ? "true" : "false", (unsigned long)partIndex_, (unsigned long)resumes_, FIRMWARE);
   for (int i = 0; i < hal_.streamCount() && i < MAX_STREAMS; i++) {
     const StreamInfo &s = hal_.stream(i);
     o += snprintf(head + o, sizeof(head) - (size_t)o,
@@ -455,15 +459,66 @@ void Node::closePart(bool last) {
   if (!hal_.fileClose()) ioErrors_++;
 }
 
+void Node::writeRunMarker() {
+  char text[128];
+  int o = snprintf(text, sizeof(text), "{\"run_id\":\"%s\",\"resumes\":%lu}", runId_, (unsigned long)resumes_);
+  hal_.fileDelete("run.state");
+  if (!(hal_.fileCreate("run.state") && hal_.fileAppend((const uint8_t *)text, (uint32_t)o))) ioErrors_++;
+  hal_.fileClose();
+}
+
+void Node::resumeRun() {
+  uint32_t size = 0;
+  char text[160];
+  if (run_ != R_IDLE || !hal_.fileSize("run.state", &size) || size == 0 || size >= sizeof(text)) return;
+  if (hal_.fileRead("run.state", 0, (uint8_t *)text, (int)size) != (int)size) return;
+  text[size] = 0;
+  uint32_t resumes = (uint32_t)jsonGetNum(text, text + size, "resumes", 0) + 1;
+  if (!jsonGetStr(text, text + size, "run_id", runId_, sizeof(runId_)) || !runId_[0] || resumes > MAX_RESUMES ||
+      hal_.streamCount() == 0) {
+    hal_.fileDelete("run.state");
+    runId_[0] = 0;
+    return;
+  }
+  char fname[96];
+  for (partIndex_ = 0; partIndex_ < 1000; partIndex_++) {  // the first part number not on the card yet
+    snprintf(fname, sizeof(fname), "run_%s_p%03lu.rkr", runId_, (unsigned long)partIndex_);
+    if (!hal_.fileSize(fname, &size)) break;
+  }
+  if (partIndex_ >= 1000) { hal_.fileDelete("run.state"); runId_[0] = 0; return; }
+  resumes_ = resumes;
+  resumeWanted_ = true;
+  startUtcNs_ = 0;
+  startUnsynced_ = true;  // the clock began again at zero: this part's times rest on marks still to come
+  startLocalUs_ = hal_.micros64();
+  stopLocalUs_ = 0;
+  writeRunMarker();
+  blocks_ = 0;
+  dropped_ = 0;
+  memset(seq_, 0, sizeof(seq_));
+  memset(samples_, 0, sizeof(samples_));
+  if (!openPart()) { ioErrors_++; hal_.fileClose(); run_ = R_FAULT; return; }
+  int o = snprintf(text, sizeof(text), "{\"event\":\"resumed after restart\",\"resumes\":%lu}", (unsigned long)resumes_);
+  writeBlock(3, 0, hal_.micros64(), 0, 0, (const uint8_t *)text, (uint32_t)o);
+  pairsUnwritten_ = 0;
+  startStreams();
+}
+
 void Node::beginRun() {
   partIndex_ = 0;
   blocks_ = 0;
   dropped_ = 0;
   memset(seq_, 0, sizeof(seq_));
   memset(samples_, 0, sizeof(samples_));
+  if (resumeWanted_) writeRunMarker();
   if (!openPart()) { ioErrors_++; hal_.fileClose(); run_ = R_FAULT; return; }
   // Start with every time mark held, so a short run still has pairs for the clock fit.
   pairsUnwritten_ = pairCount_;
+  startStreams();
+}
+
+void Node::startStreams() {
+  lastSyncUs_ = hal_.micros64();
   for (int i = 0; i < hal_.streamCount() && i < MAX_STREAMS; i++)
     if (!hal_.streamStart(i)) {
       char msg[80];
@@ -479,6 +534,7 @@ void Node::endRun() {
   closePart(true);
   run_ = R_IDLE;
   stopLocalUs_ = 0;
+  hal_.fileDelete("run.state");
 }
 
 void Node::logStreams() {
@@ -504,6 +560,10 @@ void Node::logStreams() {
     }
   }
   liveExpire();
+  if (syncPeriodUs && hal_.micros64() - lastSyncUs_ > syncPeriodUs) {
+    lastSyncUs_ = hal_.micros64();
+    if (!hal_.fileSync()) { ioErrors_++; faultRun(); return; }
+  }
   if (partWritten_ >= partBytes) {
     closePart(false);
     partIndex_++;

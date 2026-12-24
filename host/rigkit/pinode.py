@@ -112,6 +112,7 @@ class LinuxNode(Node):
         stored = self.data_dir / "node.json"
         if stored.exists():
             self._apply(stored.read_bytes())
+        self.resume_run()        # the service stopped while recording: take the run up again in a new part file
 
     def local_us(self) -> int:
         return time.monotonic_ns() // 1000
@@ -261,9 +262,9 @@ class LinuxNode(Node):
     def start_run(self) -> None:
         streams = [{"device": d, "dtype": "float32", "channels": ["temp_c"], "rate_hz": 1.0, "scale": 1.0,
                     "unit": "degC"} for d in self.devices]
-        self._run_file = open(self.data_dir / f"run_{self.run_id}_p000.rkr", "wb")
+        self._run_file = open(self.data_dir / f"run_{self.run_id}_p{self.part:03d}.rkr", "wb")
         self._writer = RunWriter(self._run_file, self.name, self.run_id, streams, self.config_sha, self.start_utc_ns,
-                                 extra={"part": 0, "clock": "local_us (CLOCK_MONOTONIC)"})
+                                 extra={"part": self.part, "resumed": self.resumes, "clock": "local_us (CLOCK_MONOTONIC)"})
         for local, utc in self._pairs:
             self._writer.time_pair(local, utc)
         names = self._probe_names()

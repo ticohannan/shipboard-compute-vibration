@@ -22,6 +22,10 @@ Section 12 of the notebook starts the live dashboard, a page served from the lap
 
 After a run, section 13 also opens the recorded files directly (`rigkit.dataset`), shows spectra and spectrograms with controls and notches (`rigkit.explore`), and writes copies for others as CSV for spreadsheets or MATLAB files (`rigkit.export`).
 
+Section 13 goes on to get the data off the loggers with a SHA-256 and block check of every copy (`rigkit.offload`), judge whether the recording is usable (`rigkit.quality`), write one self-contained report page per session (`rigkit.report`), and analyse it: errors against vibration level, transmissibility, the vibration environment for a test laboratory, slow motion, clock agreement (`rigkit.analysis`, `environment`, `motion`, `synccheck`). In practice mode these work on a made-up session with known content (`rigkit.practice`).
+
+What a session folder holds after that, beside the configuration and the log: `cards/<logger>/` (run files), `offload.json`, `live.jsonl`, `quality.json`, `quality.html`, `report.html`, `catalogue.json`, and in practice mode `faults.jsonl`.
+
 The notebook finds `rigkit` by its folder, so nothing needs installing. To use `rigkit` from another project, run `pip install -e host` or copy the `rigkit` folder.
 
 ## Tests

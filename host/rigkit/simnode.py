@@ -37,6 +37,21 @@ class SimNode(Node):
         self._rng = np.random.default_rng(seed + address)
         self._run_started_us = 0
         self._live_last: dict[str, float] = {}
+        # Practice faults (rigkit.faults): "silent", "card_full", "dropping" (blocks lost per status),
+        # "sensors" {device: "dead" | "stuck" | "clipping" | "noisy"}.
+        self.faults: dict = {}
+
+    def handle(self, frame):
+        if self.faults.get("silent"):
+            return None
+        return super().handle(frame)
+
+    def status(self) -> dict:
+        if self.state == "running":
+            self.dropped_samples += int(self.faults.get("dropping", 0))
+            if self.faults.get("card_full"):
+                self.state = "fault"
+        return super().status()
 
     def local_us(self) -> int:
         import time
@@ -45,7 +60,7 @@ class SimNode(Node):
         return int((elapsed * (1 + self.clock_ppm * 1e-6) + self.clock_offset_s) * 1e6)
 
     def storage_free(self) -> int:
-        return self._storage_free
+        return 0 if self.faults.get("card_full") else self._storage_free
 
     def identity(self) -> dict:
         return {**super().identity(), "simulated": True}
@@ -97,7 +112,20 @@ class SimNode(Node):
             x = 3.0 + 0.02 * noise
         else:
             x = noise
-        raw = np.round(x / scale).astype(dtype) if dtype.startswith("int") else x.astype(dtype)
+        fault = self.faults.get("sensors", {}).get(device_id)
+        if fault == "dead":
+            x = np.zeros_like(x)
+        elif fault == "stuck":
+            x = np.repeat(x[:1], n, axis=0)
+        elif fault == "clipping":
+            x = x + 40000 * scale * np.sin(2 * np.pi * 7 * t)[:, None]
+        elif fault == "noisy":
+            x = x + 200 * (np.abs(x).mean() + scale) * noise
+        if dtype.startswith("int"):
+            info = np.iinfo(dtype)
+            raw = np.clip(np.round(x / scale), info.min, info.max).astype(dtype)
+        else:
+            raw = x.astype(dtype)
         header = {"device": device_id, "rate_hz": rate, "channels": channels, "dtype": dtype, "scale": scale,
                   "unit": unit, "t0_local_us": self.local_us(), "simulated": True}
         return header, raw
@@ -107,6 +135,24 @@ class SimNode(Node):
         self._run_started_us = self.local_us()
 
     def stop_run(self) -> None:
+        self._write_run_file(complete=True)
+
+    def power_loss(self, off_s: float = 0.0) -> bool:
+        """Practice: the node loses power and comes back. What it had recorded stays as a part file cut off
+        without its end block; its clock starts again at zero and its time marks are gone; and, as the
+        firmware does, it takes the run up again in a new part file. Returns True when it resumed."""
+        import time
+
+        if self.state == "running":
+            self._write_run_file(complete=False)
+        if off_s:
+            time.sleep(off_s)
+        self._t0 = time.monotonic()
+        self._pairs, self._live, self._live_last = [], {}, {}
+        self.state, self.run_id, self.dropped_samples = "idle", None, 0
+        return self.resume_run()
+
+    def _write_run_file(self, complete: bool) -> None:
         now = self.local_us()
         seconds = min(max((now - self._run_started_us) / 1e6, 0.2), self.RUN_FILE_SECONDS)
         streams, data = [], []
@@ -119,15 +165,16 @@ class SimNode(Node):
             data.append(raw)
         buf = io.BytesIO()
         w = RunWriter(buf, self.name, self.run_id, streams, self.config_sha, self.start_utc_ns,
-                      extra={"simulated": True})
+                      extra={"simulated": True, "part": self.part, "resumed": self.resumes})
         for local, utc in self._pairs:
             w.time_pair(local, utc)
         for i, (s, raw) in enumerate(zip(streams, data)):
             per_block = max(int(s["rate_hz"] * 0.1), 1)
             for k in range(0, len(raw), per_block):
                 w.samples(i, self._run_started_us + int(k / s["rate_hz"] * 1e6), raw[k:k + per_block])
-        w.close(now, dropped_samples=0)
-        self.files[f"run_{self.run_id}_p000.rkr"] = buf.getvalue()
+        if complete:
+            w.close(now, dropped_samples=0)
+        self.files[f"run_{self.run_id}_p{self.part:03d}.rkr"] = buf.getvalue()
 
     # ---- self-tests ---------------------------------------------------------------
     def selftest(self, args: dict):

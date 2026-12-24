@@ -100,12 +100,27 @@ host/
     spectral.py             averaged spectrum, spectrogram, notches, peaks, running average
     explore.py              notebook controls and pictures for spectra, of recorded and of live data
     export.py               copies of a session as CSV for spreadsheets or MATLAB files
+    offload.py              copies run files off the loggers or a card, checks every copy, keeps the record
+    quality.py              is a recording usable: gaps, range, stuck readings, rates, clocks, files, cameras
+    synccheck.py            clock agreement between loggers (taps) and between cameras (flashes)
+    alarms.py               rules that say what is wrong now, checked against the live events
+    faults.py               practice mode: sensor, logger and test PC faults on purpose, singly or as a timed series
+    practice.py             a made-up recorded session with known content, for trying the analysis
+    analysis.py             level per window, errors against level, level before events, transmissibility
+    environment.py          spectral density with spread, test profile with breakpoints, g RMS, shock response
+    motion.py               roll, pitch and heave from an inertial sensor; course from GPS fixes
+    sequence.py             a series of runs carried out by itself, with a storage and time budget
+    report.py               one self-contained HTML page about a session
+    figures.py              the analysis results as pictures
+    compose.py              video with the sensor traces under the camera picture
+    catalogue.py            all sessions in one table
+    caltrack.py             resting readings before and after, stored calibration values over time
   laptop/
     orchestration.ipynb     the notebook
     configs/bench_example.json
   pi/                       service entry point, systemd unit, setup notes
   testpc/                   agent entry point, setup notes
-  tests/                    unit and integration tests (133 tests)
+  tests/                    unit and integration tests (159 tests)
 firmware/teensy/rig_node/   logger firmware, version 1
     rk_core.h               checksums, SHA-256, COBS frames, JSON reader (no hardware calls)
     rk_node.h, rk_node.cpp  the node: messages, time marks, configuration, captures, run files (no hardware calls)
@@ -204,14 +219,14 @@ COBS( dst | src | seq | type | payload 0..1024 bytes | CRC16 low | CRC16 high ) 
 | --- | --- | --- | --- |
 | 0x01 | PING | Any bytes | The same bytes (link and throughput test) |
 | 0x02 | IDENT | | Name, firmware, board, stored configuration hash |
-| 0x03 | STATUS | | State, run id, local clock, free storage, dropped samples |
+| 0x03 | STATUS | | State, run id, local clock, free storage, dropped samples, part file number, restarts during this run |
 | 0x04 | TIME_SYNC | Broadcast: sync number | None; each node latches its clock |
 | 0x05 | TIME_FOLLOWUP | Broadcast: sync number, UTC of that sync | None; each node stores the pair |
 | 0x06 | TIME_REPORT | | Recent (local time, UTC) pairs |
 | 0x10 | CONFIG_PUT | Offset and a piece of the node's configuration | |
 | 0x11 | CONFIG_COMMIT | SHA-256 of the whole text | OK only if the node's copy has that hash |
 | 0x12 | CONFIG_HASH | | Hash of the stored configuration |
-| 0x20 | ARM | Run id, start time in UTC | |
+| 0x20 | ARM | Run id, start time in UTC, `resume` (1 by default) | |
 | 0x21 | STOP | Stop time in UTC, or now | |
 | 0x22 | PREVIEW | `on`: 1 or 0 | |
 | 0x30 | SELFTEST | Test name: `i2c_scan`, `spi_whoami`, `onewire_scan`, `sd_speed`, `bus_speed` | Result |
@@ -226,6 +241,7 @@ COBS( dst | src | seq | type | payload 0..1024 bytes | CRC16 low | CRC16 high ) 
 `host/rigkit/node.py` implements every message in Python (the simulator and the Pi build on it), and `firmware/teensy/rig_node/rk_node.cpp` implements them in C++ for the Teensy. Details that go beyond the table:
 
 - ARM puts a node in state `armed`; it switches to `running` when its own clock reaches the start time, which it places with its time marks. With no time marks it starts at once and reports `start_unsynced`.
+- With `resume` a node writes a small marker file (`run.state`: run id, restart count) when it is armed and deletes it on STOP. A node that finds the marker when it starts was cut off while recording: it goes on with the same run in the next free part file, reports `resumes` in STATUS and writes an event block saying so. After 50 restarts (*assumed*) it stops trying. Section 11 has what is lost.
 - FILE_INFO gives no CRC-32 for files over 8 MB (summing them on the node would take too long); frames and run-file blocks carry their own checks.
 - The self-test `bus_speed` runs each stream alone for half a second and reports the samples per second that arrive.
 - CAPTURE, SELFTEST and FILE_DELETE are refused with `busy` during a run.
@@ -424,6 +440,7 @@ Properties that matter in the field:
 - **Cut short is still readable.** Every block checks itself, so after a power loss the reader returns everything up to the last complete block and says the file was cut short. A damaged block is skipped and the reader finds the next one.
 - **Lost data is visible.** A gap in a stream's sequence numbers, or flag bit 0 on a block (the sensor's FIFO or the node's buffer overflowed before it), marks where samples are missing; flag bit 1 marks a failed sensor read.
 - **Real sample rates.** `Run.sample_times_us` spreads a block's samples up to the next block's timestamp, so each sensor's actual rate is used and `Run.summary` reports it.
+- **After a restart.** A part recorded after the node restarted during a run says so in its header (`resumed`: 1, 2, ...). Its node clock began again at zero, so the reader ties each such stretch to UTC through its own time marks; a stretch that got fewer than two marks is placed right after the one before it and reported as a guess.
 - **Parts.** A node closes the file at 1 GiB and continues in `run_<id>_p001.rkr` and so on, which keeps every file below the 4 GB limit of FAT32 and inside the 32-bit offsets of FILE_READ. Sequence numbers run on across parts.
 - `Run.frame(device)` returns samples in physical units with node time and UTC.
 
@@ -557,6 +574,8 @@ Tested on Linux (`host/tests/test_heartbeat.py`); the system time since start-up
 | ICS-43434 | I2S through the Teensy audio library's record queues, 16 bit | 44,117.6 Hz, the library's exact rate |
 | CR4110 | Analog input every tenth tick, converted with the divider and calibration from the configuration | 20 Hz |
 
+**Power loss during a run.** The marker file of section 7.2 makes a restarted node go on recording without the laptop. To bound what a power cut costs, the open run file is brought up to date on the card every 5 s (*assumed*; `syncPeriodUs`): buffered bytes written and the file's length recorded. Lost are then the off time, at most those 5 s before it, and the node's time marks, which the bus master sends again. A preallocated part that was cut off keeps its full allocated size, with unreadable bytes after the last good block; the reader stops there. *Tested* on the node code built for a PC by killing the program during a run and starting it again on the same folder; on a Teensy the open points are what a real card holds after a power cut and whether the 5 s sync disturbs sampling.
+
 **Build.** Compiled and linked here for the Teensy 4.1 with the Teensy 1.62.0 toolchain and the platform's own flags: 131 kB of code, 247 kB of the 512 kB in RAM1 and 327 kB of the 512 kB in RAM2 (*measured* from the linked image). CI compiles it with the other sketches.
 
 **Not yet shown on hardware.** The sketch has not run on a Teensy. The bench has to show, in this order: the bus answers through the real transceivers; each sensor starts and gives sane values (`bus_speed`, captures); a two-hour run on the final card has no flagged blocks; time marks keep arriving during the run; the same run with the reduced live signal (section 13.1) switched on for every vibration sensor still has no flagged blocks. Two design risks to test early: the sampling interrupt spends about 2.2 ms of every 5 ms clocking SPI on Teensy A (*calculated*: 3 sensors × 133 words × 7 bytes at 10 MHz), and on Teensy B it calls the I2C library from an interrupt while the audio library is running, a combination with reported hangs ([fault-checks.md](fault-checks.md)).
@@ -662,6 +681,50 @@ To decide: camera model and interface, which computer records them, lighting ins
 
 **Not yet run on real data.** All of this is tested on practice sessions from simulated loggers, written run files and synthetic video. To check on the first real session: the time to index a two-hour run file, and one tag's millimetres against a ruler.
 
+### 13.3 Whether the data can be trusted
+
+**Offload.** `offload.from_bus` (small files, the Pi, short runs) and `offload.from_card` (a card in a reader, or any folder) copy files into `<session>/cards/<logger>/`, optionally to a second place as well, read every copy back and compare its SHA-256 with what was read from the source, and check each run file block by block: header and payload check sums, block numbering, end block. The result goes into `<session>/offload.json`. `verify` reads all listed copies again at any later time; `missing` lists what is on the loggers and not yet safely in the folder; `erase_verified` deletes from a logger only files of which enough sound copies exist at that moment, and only with `confirm="ERASE"`. A copy can be faithful and the file still damaged at its source: the table says which.
+
+**Quality check.** `quality.check(folder)` gives a verdict (pass, pass with warnings, fail) and its reasons. Per sensor: share of the session covered; gaps from block numbering, the loggers' lost-sample flags and time jumps, with the time lost; the rate the sensor ran at against its nominal rate; samples at the end of the range; stretches where a channel does not change; isolated spikes (one sample far out between two at the usual level, so that a real shock is not counted); for accelerometers whether the mean comes to 1 g. Per logger: files whole or cut short, and the scatter of its time marks about the clock fit. Also camera frame gaps, the test PC's job outcomes and the session's error marks. The block and clock checks cover the whole record; the sample checks look at stretches spread over it unless `thorough=True`. All limits are *assumed* starting values (`quality.LIMITS`). `save()` writes `quality.json` and `quality.html`.
+
+**Sync check.** `synccheck.tap_alignment`: knocks on the structure as each accelerometer and IMU timed them, with each sensor's and each logger's offset from the others. `synccheck.flash_alignment`: the same for a lamp coming on in view of the cameras. The offsets hold, besides clock error, the knock's travel through the structure, each sensor's own delay and one sample of the slowest sensor; camera times are arrival times at the computer. There is not yet an event that loggers and cameras both record (section 18).
+
+### 13.4 When things go wrong during a run
+
+**Alarms.** A mark records that something happened; an alarm says what is wrong now and stays at the top of the page, with a sound for errors, until it is over. Rules (`alarms.DEFAULT_RULES`, or `experiment.alarms` in the configuration) name an event kind, which sensors or loggers they apply to, a test (above, below, at the end of the range, not changing, equals), how long the condition must last before the alarm is raised and how long it must be gone before it is cleared. The defaults cover clipping, a stuck sensor, temperature, card space at the present write rate, a silent or faulted logger, a silent test PC and GPU temperature; their limits are *assumed*. Rules can be changed during a run. The range test needs the sensor's full scale, which is taken from the configuration (accelerometer range setting; microphones in fractions of full scale; IMU raw counts).
+
+**One-tap buttons.** The page's events panel shows a button per entry of `experiment.operator_buttons`. A tap makes a mark with its time and, when a conditions log is attached, an operation there; typed notes go the same way.
+
+**The laptop or the notebook restarts.** The loggers record on. `session.reattach(root, rig)` asks them what they are recording, opens that run's session folder and logs that it did; it changes nothing on a logger. `dashboard.start_live` on the same folder then shows the events the earlier display wrote to `live.jsonl` and appends after them.
+
+**A logger restarts.** Sections 7.2 and 11. The collector marks it as an error once per restart.
+
+**Stopping with a silent logger.** `Rig.stop` asks every node and then raises an error naming those that did not confirm, so one silent node does not leave the others recording.
+
+**Practice faults.** `faults.Injector` (practice rig only) makes a sensor dead, stuck, clipping or noisy, a logger silent, out of card space, dropping blocks or power-cycled, and the test PC hung, returning wrong results, hot or on a degraded GPU link; `play("rehearsal")` runs a timed series. Every fault is written to `faults.jsonl`, and `caught()` lists how long the display took to raise a warning for each.
+
+### 13.5 Analysis
+
+`practice.make_session` writes a made-up session with known content (motion with fixed periods growing through the session, machinery lines, a resonance between two sensors, slams at known times, job errors that rise with the motion by a known rule, optional faults, clock error and video). The tools below are tested against it, and the notebook uses it in practice mode.
+
+- **Level per window** (`analysis.level_table`): RMS, peak, crest factor and RMS in bands. The bands' squares add up to the total (Parseval).
+- **Errors against level** (`join_jobs`, `failure_rate_by_level`, `compare_extremes`, `before_events`): the test PC's jobs counted into the windows; share of failed jobs per class of level with Wilson intervals and failures per hour with exact Poisson intervals; top class against bottom class by an exact binomial test; level just before events against random other times by a Mann-Whitney test. These treat jobs as independent, so failures in bursts make the intervals too narrow, and a difference is an association: load, temperature and time change with the sea. Separating them needs a controlled comparison.
+- **Transmissibility** (`transmissibility`, `resonances`): H1 gain, phase and coherence between two sensors, axis by axis, after interpolating both onto one time grid (each sensor has its own oscillator; trustworthy to a quarter of the lower sample rate). Resonances are gain peaks with coherence above a limit, with Q from the half-power width.
+- **Environment** (`environment`): spectral density per window with mean, maximum and percentiles; a straight-line profile above it in log-log axes with breakpoints, margin and overall g RMS, after averaging over sixth-octave bands; narrow lines listed apart and optionally left out of the profile; scaling for a shorter test by a fatigue exponent (*assumed* 7.5; to be taken from the standard a test is run to); shock response spectrum by the ramp-invariant filter, to a tenth of the sample rate.
+- **Motion** (`motion`): roll and pitch by a complementary filter of the accelerometer's tilt and the rotation rates; heave by double integration between 0.05 and 2 Hz; periods; course and speed from successive GPS fixes. IMU raw counts are converted with the range settings. The result is the motion at the sensor, and heading is not measured.
+
+### 13.6 Running a series, and what is kept afterwards
+
+**Series.** `sequence.Plan` takes steps (name, length, load, changed settings), checks every step's configuration, and works out what each logger writes per step against the cards' free space and the time available. `sequence.Runner` carries it out in the background: per step a new session with the step before as parent, configuration to the loggers, time marks, arm, the test PC's load for the step's length, stop. A logger that faults ends its step early; `skip()` and `abort()` are there for the operator.
+
+**Report.** `report.session_report(folder)` writes `report.html`: one file with its pictures inside and no outside resources. It holds the quality verdict and findings, level against time per kind of sensor with the marks, spectra of the vibration sensors, the motion table, failed jobs by vibration level, marks, operations and conditions, and the tables of the quality check. Simulated data is labelled across the top.
+
+**Video.** `compose.video` writes the camera picture with chosen sensor traces running under it in step, marks and UTC time, as Motion JPEG in AVI.
+
+**Catalogue.** `catalogue.build(root)` gives one row per session: start, length, sensors, restarts, data size, quality verdict, jobs and errors, whether the data was offloaded and checked, and its parent session.
+
+**Calibration over time.** `caltrack.rest_checks` compares each motion sensor's resting reading at the start and the end of a record and says whether the rig was still both times; `caltrack.history` and `drift` list every stored calibration value across the sessions.
+
 ## 14. Calibration methods
 
 - **Accelerometer, six positions.** Each axis up, then down, gravity as reference: offset = (up + down) / 2, sensitivity = (up − down) / 2, as planned in `docs/bringup/iis3dwb-teensy41.md`. The result also reports the largest reading on the two axes that should read their offset, which shows a tilted fixture.
@@ -678,9 +741,9 @@ To decide: camera model and interface, which computer records them, lighting ins
 5. Test PC: session, inventory, loggers, reference pass of the load with the rig at rest.
 6. Before the run: storage check, configuration sent and confirmed on every node, go / no-go.
 7. Start the load; arm the loggers with a start time a few seconds ahead; all nodes start on that UTC time.
-8. Watch live statistics and load counts; stop on a UTC time; stop the load.
-9. Fetch the Pi's run file, the test PC's results and events, and logs; quick look; note observations in the session log.
-10. Change one or two values and repeat from 2.
+8. Watch the live page: alarms, statistics, load counts; tap or type what happens; stop on a UTC time; stop the load.
+9. Get the data off with its checks (section 13.3), fetch the test PC's results and events; run the quality check and write the session's report.
+10. Change one or two values and repeat from 2, or let a series (section 13.6) do steps 2 and 6 to 8 for several runs.
 
 ## 16. Reuse in another project
 
@@ -708,7 +771,11 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Frames, placement drawing, condition log, band split, gravity removal, GPS track | Yes | 10 tests | No real placement or log yet |
 | Dataset reader, spectra with notches, notebook explorers, replay seeking | Version 1 | 7 tests on practice sessions and known signals | No real session yet |
 | Export to CSV and `.mat`; tag positions from video | Version 1 | 3 tests, synthetic video | No |
-| Analysis (`analysis/`) beyond these tools | No | | |
+| Offload with checks, quality check, session report, catalogue | Version 1 | 6 tests: bus and card, a damaged file, a copy that changes later, built-in faults found | No real card or session yet |
+| Power-loss resume | Version 1, in firmware and Python node | 3 tests: the firmware's node code killed and restarted during a run, the simulated node, resume switched off and a bad marker | No: what a real card holds after a power cut is open |
+| Alarms, one-tap buttons, display restart, practice faults, stop with a silent logger | Version 1 | 5 tests with the simulated rig and a local page | Limits not yet set for the rig |
+| Analysis: levels, errors against level, transmissibility, environment, motion, sync check | Version 1 | 9 tests against a made-up session with known content | No real session yet |
+| Run series, composited video, calibration tracking | Version 1 | 3 tests with the simulated rig and synthetic video | No |
 | Live collector, dashboard page, replay, marks | Version 1 | 21 tests: simulated nodes, the firmware's node code during a run, a silent test PC, recorded files | No |
 | Camera feed and recording with read-time stamps | Version 1 | Synthetic frames | No |
 | Reduced live signal and preview (section 13.1) | Version 1, in firmware and Python node | 12 tests on both | No |
@@ -737,5 +804,9 @@ The checks for the first runs on hardware, stage by stage, are in [../bringup/or
 17. Frames: which exterior corner of the case is the origin, and which sensor is at the platform's reference point?
 18. Heading: will a log or an instrument file be available after a trial? Until then it is typed into the condition log.
 19. Attitude for gravity removal: the IMUs give rates and accelerations; is a fused roll and pitch wanted in the firmware, or computed afterwards?
+20. Sync check between cameras and loggers: there is no event yet that both record. Should a logger flash an LED in view of a camera at an instant it writes into its run file?
+21. Limits: who sets the alarm limits (temperatures, card space, GPU) and the quality limits for this rig, and are any of them requirements from outside?
+22. Offload: how many copies, on which disks, before a card is erased? `erase_verified` asks for two by default.
+23. Test profile: to which standard would a shaker test be run (margin, duration scaling, axes)? `environment` leaves these as parameters.
 
 Prepared with assistance from AI.

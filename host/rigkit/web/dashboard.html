@@ -56,6 +56,14 @@ canvas { width: 100%; display: block; }
 .sub { font-size: 11px; color: var(--ink2); margin: 6px 0 2px; }
 .big { font-size: 28px; font-weight: 600; line-height: 1.1; }
 .big small { font-size: 13px; font-weight: 400; color: var(--ink2); margin-left: 4px; }
+#alarms { margin: 0 20px 12px; border: 2px solid var(--critical); border-radius: 10px; background: var(--surface); padding: 10px 14px; }
+#alarms.warn { border-color: var(--warning); }
+#alarms h3 { margin: 0 0 6px; font-size: 14px; display: flex; gap: 12px; align-items: center; }
+#alarms ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; }
+#alarms label { color: var(--ink2); font-size: 12px; font-weight: 400; display: flex; gap: 6px; align-items: center; }
+#opbtns { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+#opbtns button { padding: 8px 14px; font-weight: 600; }
+#opbtns button.done { border-color: var(--good); }
 #tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px;
   padding: 6px 8px; font-size: 12px; display: none; z-index: 5; white-space: nowrap; }
 #tip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
@@ -104,11 +112,13 @@ body.show .grid.nodes, body.show .grid.tiles { grid-template-columns: repeat(aut
   <label>Span <select id="span"><option value="60">1 min</option><option value="300" selected>5 min</option><option value="900">15 min</option></select></label>
   <a id="viewlink" href="?view=show" style="color:var(--ink2)">Presentation view</a>
 </div>
+<div id="alarms" hidden><h3><span id="alarmhead"></span><span class="spacer"></span><label class="eng"><input type="checkbox" id="alarmsound" checked> Sound</label></h3><ul id="alarmlist"></ul></div>
 <h2>Loggers</h2><div class="grid nodes" id="nodes"></div>
 <h2 id="linkh" hidden>Links</h2><div class="grid" id="links" style="grid-template-columns:1fr" hidden><div class="card"><table id="linktable"></table></div></div>
 <h2 id="pch" hidden>Computer under test</h2><div class="grid tiles" id="pc"></div>
 <h2 id="camh" hidden>Cameras</h2><div class="grid" id="cams"></div>
 <h2 id="markh" hidden>Events</h2><div class="grid" id="marks" style="grid-template-columns:1fr" hidden><div class="card">
+  <div class="eng" id="opbtns" hidden></div>
   <div class="eng" id="markadd" style="display:flex;gap:8px;margin-bottom:8px"><input id="marktext" maxlength="300" placeholder="Note for the record, for example: generator 2 switched on" style="flex:1;background:var(--page);color:var(--ink);border:1px solid var(--axis);border-radius:6px;padding:4px 8px;font:inherit"><button id="markbtn">Add note</button></div>
   <table id="marktable"></table></div></div>
 <h2>Sensors</h2><div class="grid" id="sensors"></div>
@@ -325,6 +335,32 @@ function onMark(e) {
   $("marktable").innerHTML = "<tr><th>Time</th><th>Level</th><th style='text-align:left'>Source</th><th style='text-align:left'>What happened</th></tr>" + marks.slice(-40).reverse().map(m => { const lv = LEVEL[m.level] || LEVEL.note;
     return `<tr><td class="mono">${clock(m.t)}</td><td><span class="state"><span style="color:var(--${lv[0]})">${lv[1]}</span> ${lv[2]}</span></td><td style="text-align:left">${esc(m.key)}</td><td style="text-align:left">${esc(m.text)}</td></tr>`; }).join("");
 }
+const alarms = {}; let audio = null;
+function beep() {
+  if (!$("alarmsound").checked || meta.mode === "replay") return;
+  try { audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    [0, 0.25, 0.5].forEach(d => { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = 880; o.connect(g); g.connect(audio.destination);
+      g.gain.setValueAtTime(0.25, audio.currentTime + d); g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + d + 0.18); o.start(audio.currentTime + d); o.stop(audio.currentTime + d + 0.2); });
+  } catch (err) { /* no sound on this browser: the banner still shows */ }
+}
+function onAlarm(e, fresh) {
+  if (e.active) { if (!alarms[e.key] && fresh && e.level === "error") beep(); alarms[e.key] = e; } else delete alarms[e.key];
+  const list = Object.values(alarms).sort((a, b) => (a.level !== "error") - (b.level !== "error") || a.since - b.since);
+  $("alarms").hidden = !list.length; if (!list.length) return;
+  const errors = list.filter(a => a.level === "error").length;
+  $("alarms").className = errors ? "" : "warn";
+  $("alarmhead").innerHTML = `<span style="color:var(--${errors ? "critical" : "warning"})">${errors ? "\u2716" : "\u25B2"}</span> ${list.length} alarm${list.length > 1 ? "s" : ""} now`;
+  $("alarmlist").innerHTML = list.map(a => { const lv = LEVEL[a.level] || LEVEL.warning;
+    return `<li><span class="state"><span style="color:var(--${lv[0]})">${lv[1]}</span> ${lv[2]}</span> &nbsp;${esc(a.text)} <span class="mono" style="color:var(--ink2)">since ${clock(a.since)}</span></li>`; }).join("");
+}
+function opButtons() {
+  const list = meta.buttons || [], box = $("opbtns"), key = JSON.stringify(list);
+  box.hidden = !(controls && meta.mode !== "replay" && list.length); if (box.dataset.filled === key) return; box.dataset.filled = key;
+  box.innerHTML = list.map((b, i) => `<button data-i="${i}">${esc(b.text)}</button>`).join("");
+  box.querySelectorAll("button").forEach(btn => btn.addEventListener("click", () => {
+    fetch("/mark", { method: "POST", body: JSON.stringify({ button: +btn.dataset.i }) }).then(r => r.json()).then(j => {
+      if (j.error) return note(tNow, j.error); btn.classList.add("done"); setTimeout(() => btn.classList.remove("done"), 1500); }); }));
+}
 function addMark() { const box = $("marktext"), text = box.value.trim(); if (!text) return; box.value = "";
   fetch("/mark", { method: "POST", body: JSON.stringify({ text }) }).then(r => r.json()).then(j => { if (j.error) note(tNow, j.error); }); }
 $("markbtn").addEventListener("click", addMark);
@@ -337,7 +373,7 @@ function syncControls() {
   const replay = meta.mode === "replay";
   $("controls").style.display = controls && !document.body.classList.contains("show") ? "" : "none";
   $("livectl").hidden = replay; $("replayctl").hidden = !replay;
-  $("markadd").style.display = controls && !replay ? "flex" : "none";
+  $("markadd").style.display = controls && !replay ? "flex" : "none"; opButtons();
   if (controls && !replay && !document.body.classList.contains("show")) $("markh").hidden = $("marks").hidden = false;
   document.querySelectorAll(".tog").forEach(el => el.style.display = controls && !replay && !el.hidden ? "" : "none");
   const per = v => v < 1 ? (1 / v) + " per s" : v == 1 ? "every 1 s" : "every " + v + " s";
@@ -358,7 +394,7 @@ $("seek").addEventListener("input", () => { seeking = true; $("seeklabel").textC
 $("seek").addEventListener("change", () => { post({ seek_s: +$("seek").value }); setTimeout(() => { seeking = false; }, 800); });
 $("metric").addEventListener("change", () => { dirty = true; }); $("span").addEventListener("change", () => { dirty = true; });
 
-function reset() { for (const k in sensors) delete sensors[k]; $("sensors").innerHTML = ""; for (const k in nodes) delete nodes[k]; $("nodes").innerHTML = ""; pc.tiles = {}; $("pc").innerHTML = ""; charts.length = 0; $("linkh").hidden = $("links").hidden = true; marks.length = 0; $("markh").hidden = $("marks").hidden = true; }
+function reset() { for (const k in alarms) delete alarms[k]; $("alarms").hidden = true; for (const k in sensors) delete sensors[k]; $("sensors").innerHTML = ""; for (const k in nodes) delete nodes[k]; $("nodes").innerHTML = ""; pc.tiles = {}; $("pc").innerHTML = ""; charts.length = 0; $("linkh").hidden = $("links").hidden = true; marks.length = 0; $("markh").hidden = $("marks").hidden = true; }
 function handle(e) {
   if (e.t > 1e6) { tNow = Math.max(tNow, e.t); tFirst = Math.min(tFirst, e.t); }
   if (e.kind === "status") { const n = nodeCard(e.key); n.last = e; n.seen = e.t; }
@@ -369,6 +405,7 @@ function handle(e) {
   else if (e.kind === "bus") $("bus").textContent = "bus " + Math.round(100 * e.share) + " % of " + Math.round(100 * e.limit) + " % allowed" + (e.timeouts ? " \u00B7 " + e.timeouts + " timeouts" : "") + (e.skipped ? " \u00B7 " + e.skipped + " polls skipped" : "");
   else if (e.kind === "links") onLinks(e);
   else if (e.kind === "mark") onMark(e);
+  else if (e.kind === "alarm") onAlarm(e, since > 0);
   else if (e.kind === "note") note(e.t, e.text || "");
   else if (e.kind === "replay") { if (e.state === "playing") { reset(); tNow = 0; tFirst = Infinity; } $("mode").textContent = "REPLAY" + (e.state === "finished" ? " \u00B7 finished" : ""); }
 }

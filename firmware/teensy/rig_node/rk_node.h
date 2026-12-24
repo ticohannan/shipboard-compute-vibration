@@ -37,6 +37,7 @@ class Hal {
   virtual bool fileCreate(const char *name) = 0;
   virtual bool fileAppend(const uint8_t *data, uint32_t n) = 0;
   virtual bool fileClose() = 0;
+  virtual bool fileSync() { return true; }  // make what was appended so far safe against a power loss
   virtual bool fileDelete(const char *name) = 0;
   virtual bool fileAt(int index, char *name, size_t cap, uint32_t *size) = 0;
 
@@ -62,9 +63,15 @@ class Node {
   void service();
   // Loads a stored configuration at boot (the contents of node.json).
   void loadConfig(const char *json, size_t n);
+  // Call at boot, after loadConfig. If the node lost power while recording (the marker file run.state
+  // is on the card), it goes on recording the same run in a new part file, at once and without the
+  // bus. The new part says in its header that it is a resumption, because the node clock started
+  // again from zero: times in it need the time marks that arrive after the restart.
+  void resumeRun();
 
   const char *state() const;
   uint32_t partBytes = 1u << 30;  // a run file part is closed and a new one started at this size
+  uint64_t syncPeriodUs = 5000000;  // the open run file is made safe on the card this often: a power loss costs at most this much
   uint8_t address;
   char name[24];
 
@@ -108,6 +115,12 @@ class Node {
   void previewStreams();
   void liveExpire();
   char runId_[64] = "";
+  uint32_t resumes_ = 0;       // how often this run was taken up again after a restart
+  bool resumeWanted_ = true;   // ARM {"resume":0} switches the marker off for a run
+  uint64_t lastSyncUs_ = 0;
+  static const uint32_t MAX_RESUMES = 50;        // a node that restarts over and over stops trying
+  void writeRunMarker();
+  void startStreams();
   uint64_t startUtcNs_ = 0, startLocalUs_ = 0, stopLocalUs_ = 0;
   bool startUnsynced_ = false;
   uint32_t partIndex_ = 0, partWritten_ = 0, blocks_ = 0;

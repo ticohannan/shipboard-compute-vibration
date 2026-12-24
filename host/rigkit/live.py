@@ -54,6 +54,11 @@ LIVE_RATES_HZ = [10, 25, 50, 100, 200, 1000, 100000]   # live signal: choices of
 SLOW_KINDS = {"temperature", "gps"}              # sensors with at most one new reading a second
 SENSOR_KINDS = {"accelerometer", "imu", "microphone", "temperature", "current"}
 
+# One-tap buttons on the page for what the operator sees happen (example set; an experiment file sets its
+# own under experiment.operator_buttons, as texts or {"text": ..., "ends_steady": false}).
+OPERATOR_BUTTONS = ["Engine start", "Engine stop", "Generator on", "Generator off", "Course change", "Speed change",
+                    {"text": "Impact felt", "ends_steady": False}, {"text": "People at the rig", "ends_steady": False}]
+
 DEFAULTS = {
     "status_period_s": 1.0,      # node state and counters
     "stats_period_s": 1.0,       # sensor statistics, fast sensors
@@ -80,6 +85,7 @@ class LiveStore:
         self._next = 1
         self.meta: dict = {}
         self.log_path = Path(log_path) if log_path else None
+        self.listeners: list = []      # called with every event after it is stored (must not block)
 
     def set_meta(self, **meta) -> None:
         with self._lock:
@@ -95,7 +101,22 @@ class LiveStore:
             if log and self.log_path:
                 with self.log_path.open("a", encoding="utf-8") as f:
                     f.write(json.dumps(event, separators=(",", ":")) + "\n")
+        for listener in self.listeners:
+            listener(event)
         return event
+
+    def reload(self, kinds=("mark", "alarm", "status", "stats", "testpc", "links"), newest: int = 6000) -> int:
+        """Take up the events an earlier display wrote to the log, so a display started again (after the
+        notebook was restarted during a run) shows what went before. Returns how many were taken."""
+        if not (self.log_path and self.log_path.exists()):
+            return 0
+        events = [e for e in read_log(self.log_path) if e.get("kind") in kinds][-newest:]
+        with self._lock:
+            for event in events:
+                event["id"] = self._next
+                self._next += 1
+                self._events.append(event)
+        return len(events)
 
     def since(self, last_id: int = 0, limit: int = 4000) -> list[dict]:
         with self._lock:
@@ -181,10 +202,14 @@ class Collector:
     POLL_TIMEOUT_S = 1.0     # an idle node samples for a quarter second before it answers PEEK (assumed margin)
     DOWN_RETRY_S = 5.0
 
-    def __init__(self, rig, store: LiveStore, testpc=None, folder=None, settings: dict | None = None, links=None):
+    def __init__(self, rig, store: LiveStore, testpc=None, folder=None, settings: dict | None = None, links=None,
+                 conditions=None):
         from .storage import stream_table
 
         self.rig, self.store, self.testpc, self.folder = rig, store, testpc, folder
+        self.conditions = conditions   # a ConditionLog: operator notes and buttons are entered there too
+        self.buttons = [{"ends_steady": True, **(b if isinstance(b, dict) else {"text": str(b)})}
+                        for b in rig.cfg["experiment"].get("operator_buttons", OPERATOR_BUTTONS)]
         self.links = links             # a heartbeat Board: its sources are read, its own log and widget left alone
         if hasattr(testpc, "url") and hasattr(testpc, "token"):
             # Our own client with a short wait: a test PC that has hung must not hold the display up.
@@ -195,7 +220,7 @@ class Collector:
         self.settings = {**DEFAULTS, "devices": {d: True for d in self.devices},
                          "live": {d: False for d, v in self.devices.items() if v["kind"] not in SLOW_KINDS}}
         store.set_meta(**meta, simulated=bool(rig.is_simulated), mode="live", periods_s=PERIODS_S,
-                       live_rates_hz=LIVE_RATES_HZ)
+                       live_rates_hz=LIVE_RATES_HZ, buttons=self.buttons)
         self._live_on: set[str] = set()                         # sensors the node has been asked to reduce
         self._clock: dict[str, float] = {}                      # node -> UTC seconds minus its clock, from STATUS
         self._units: dict[str, str] = {}
@@ -203,6 +228,15 @@ class Collector:
         self._seen: dict[str, object] = {}                      # last value of everything marks are made from
         self._rolling: dict[str, object] = {}                   # device -> averaged spectrum of gapped snapshots
         self._previewed: set[str] = set()                       # nodes this collector put into preview
+        from . import alarms as alarmsmod
+
+        for d, v in self.devices.items():
+            v["full_scale"] = alarmsmod.full_scale(rig.cfg, rig.lib, d)
+        self.alarms = alarmsmod.Alarms(rig.cfg["experiment"].get("alarms"), self.devices)
+        self.settings["alarms"] = True
+        self.settings["alarm_rules"] = self.alarms.rules
+        self._alarm_lock = threading.Lock()
+        store.listeners.append(self._check_alarms)
         rates = stream_table(rig.cfg, rig.lib).groupby("node")["bytes_per_s"].sum()
         self._write_rate = {n: float(r) * 1.05 for n, r in rates.items()}   # 5 % for block headers, as storage_check
         self._run_start: dict[str, tuple[float, float]] = {}   # node -> (time, free bytes) when it began running
@@ -253,8 +287,13 @@ class Collector:
                     new[key] = value
                 elif key == "bus_share_limit":
                     new[key] = min(max(float(value), 0.05), 1.0)
-                elif key in ("paused", "preview"):
+                elif key in ("paused", "preview", "alarms"):
                     new[key] = bool(value)
+                elif key == "alarm_rules":
+                    was = dict(self.alarms.active)
+                    new[key] = self.alarms.set_rules(value)          # raises ValueError on a bad rule
+                    for gone in set(was) - set(self.alarms.active):
+                        self.store.push("alarm", f"{gone[0]}:{gone[1]}", **{**was[gone], "active": False})
                 else:
                     raise ValueError(f"unknown setting '{key}'")
             self.settings = new
@@ -274,7 +313,40 @@ class Collector:
         """Put a mark on the record and on every time plot. ``level``: note, warning or error."""
         if level not in ("note", "warning", "error"):
             raise ValueError("level must be note, warning or error")
+        if key == "operator" and self.conditions is not None:
+            self.conditions.operation(str(text)[:300], ends_steady=bool(extra.pop("ends_steady", False)),
+                                      source="operator (live page)")
+        extra.pop("ends_steady", None)
         return self.store.push("mark", key, text=str(text)[:300], level=level, **extra)
+
+    def press(self, index: int) -> dict:
+        """One of the operator's one-tap buttons (``experiment.operator_buttons``): a mark with the time it
+        was pressed, and an entry in the conditions log when one is attached."""
+        if not 0 <= index < len(self.buttons):
+            raise ValueError(f"no button {index}")
+        button = self.buttons[index]
+        return self.mark(button["text"], "note", source="button", ends_steady=button["ends_steady"])
+
+    def _check_alarms(self, event: dict) -> None:
+        """Every sensor, logger and test PC event is checked against the alarm rules as it is stored."""
+        if event["kind"] not in ("stats", "status", "testpc") or not self.settings.get("alarms", True):
+            return
+        with self._alarm_lock:               # events arrive from the collector's and the test PC's threads
+            changes = self.alarms.feed(event)
+        for change in changes:
+            self.store.push("alarm", f"{change['rule']}:{change['subject']}", **change)
+            text = change["text"] if change["active"] else f"{change['text']}: over after {change.get('lasted_s', 0):g} s"
+            self.mark(("ALARM " if change["active"] else "") + text, change["level"] if change["active"] else "note",
+                      key=change["subject"], source="alarm")
+
+    def set_alarm(self, rule_id: str, **changes) -> list[dict]:
+        """Change one alarm rule while running: ``set_alarm("temperature", value=55)``, ``set_alarm("flat", enabled=False)``."""
+        rules = [dict(r) for r in self.alarms.rules]
+        match = [r for r in rules if r["id"] == rule_id]
+        if not match:
+            raise ValueError(f"no alarm rule '{rule_id}'; there are {[r['id'] for r in rules]}")
+        match[0].update(changes)
+        return self.set(alarm_rules=rules)["alarm_rules"]
 
     def _changed(self, name: str, value):
         """(previous value, True when it differs from the previous one); nothing is 'changed' on first sight."""
@@ -553,6 +625,12 @@ class Collector:
         if changed and {was, reply.get("state")} != {"idle", "preview"}:      # preview on and off is no news
             self.mark(f"{node}: {was} \u2192 {reply.get('state')}", "error" if reply.get("state") == "fault" else "note",
                       key=node)
+        if self._rose(f"resumes:{node}", reply.get("resumes")) or (
+                reply.get("resumes") and f"resumed:{node}:{reply.get('run_id')}:{reply['resumes']}" not in self._seen):
+            self._seen[f"resumed:{node}:{reply.get('run_id')}:{reply['resumes']}"] = True
+            self._seen.pop(f"dropped_samples:{node}", None)      # its counters began again with it
+            self.mark(f"{node}: restarted during the run and went on recording (part {reply.get('part')}); "
+                      f"what it held in memory when it stopped is lost", "error", key=node, source="resume")
         for field, text in (("dropped_samples", "blocks with samples dropped"), ("frame_errors", "bus frame errors"),
                             ("io_errors", "card errors")):
             grew = self._rose(f"{field}:{node}", reply.get(field))
@@ -628,8 +706,12 @@ class SimulatedTestPC:
 
     def __init__(self, client=None):
         self.client, self._t0 = client, time.time()
+        self.faults: dict = {}       # practice faults (rigkit.faults): "hang", "wrong_results", "gpu_link", "gpu_hot"
+        self._wrong = 0
 
     def call(self, name: str) -> dict:
+        if self.faults.get("hang"):
+            raise OSError("timed out (practice fault)")
         row = self.client.call("live") if self.client is not None else {}
         t = time.time() - self._t0
         load = 0.5 + 0.5 * math.sin(t / 7.0)
@@ -639,5 +721,15 @@ class SimulatedTestPC:
                                           "pcie.link.gen.current": 4, "pcie.link.width.current": 16})
         row.setdefault("perf", {}).update({"cpu_percent": round(20 + 60 * abs(math.sin(t / 11.0)), 1),
                                            "memory_available_mb": round(40000 - 20000 * load)})
+        if self.faults.get("gpu_hot"):
+            row["gpu"]["temperature.gpu"] = 96.0
+        if self.faults.get("gpu_link"):
+            row["gpu"].update({"pcie.link.gen.current": 1, "pcie.link.width.current": 8})
+        if self.faults.get("wrong_results"):
+            self._wrong += 1
+        if self._wrong:
+            counts = dict(row.get("burst_counts") or {})
+            counts["mismatch"] = counts.get("mismatch", 0) + self._wrong
+            row["burst_counts"] = counts
         row["simulated"] = True
         return row

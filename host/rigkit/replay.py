@@ -321,7 +321,7 @@ class Replay:
         for p in self.sources["live"]:
             # Sensor statistics recorded live are used only for sensors no run file here covers, and marks
             # counted from the load jobs only when the job file itself is not here.
-            recorded = [e for e in livemod.read_log(p) if e.get("kind") in ("status", "testpc", "bus", "note", "links")
+            recorded = [e for e in livemod.read_log(p) if e.get("kind") in ("status", "testpc", "bus", "note", "links", "alarm")
                         or (e.get("kind") == "mark" and not (self.sources["jobs"] and e.get("source") == "burst"))
                         or (e.get("kind") in ("stats", "wave", "spectrum") and e.get("key") not in self.covered)]
             streams.append(iter(recorded))

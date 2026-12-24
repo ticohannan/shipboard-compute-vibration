@@ -55,18 +55,32 @@ class Part:
 
 
 class _Stream:
-    def __init__(self, info: dict, node: str, clock):
-        self.info, self.node, self.clock = info, node, clock
-        self.pieces: list[tuple[Path, np.ndarray]] = []       # (file, block rows: t_us, offset, length, flags, seq)
-        self._blocks = None
+    def __init__(self, info: dict, node: str):
+        self.info, self.node = info, node
+        # (file, block rows: t_us, offset, length, flags, seq, clock of that file's stretch of the run)
+        self.pieces: list[tuple[Path, np.ndarray, object]] = []
+        self._blocks = self._utc = None
+
+    def _build(self) -> None:
+        rows = [np.column_stack([b, np.full(len(b), k)]) for k, (_, b, _c) in enumerate(self.pieces) if len(b)]
+        utc = [np.atleast_1d(c(b[:, 0])) for _, b, c in self.pieces if len(b)]
+        all_rows = np.concatenate(rows) if rows else np.zeros((0, 6), dtype=np.int64)
+        all_utc = np.concatenate(utc) if utc else np.zeros(0)
+        order = np.argsort(all_utc, kind="stable")
+        self._blocks, self._utc = all_rows[order], all_utc[order]
 
     @property
     def blocks(self) -> np.ndarray:
         if self._blocks is None:
-            rows = [np.column_stack([b, np.full(len(b), k)]) for k, (_, b) in enumerate(self.pieces) if len(b)]
-            all_rows = np.concatenate(rows) if rows else np.zeros((0, 6), dtype=np.int64)
-            self._blocks = all_rows[np.argsort(all_rows[:, 0], kind="stable")]
+            self._build()
         return self._blocks
+
+    @property
+    def utc(self) -> np.ndarray:
+        """UTC seconds of each block's first sample."""
+        if self._utc is None:
+            self._build()
+        return self._utc
 
     @property
     def sample_bytes(self) -> int:
@@ -107,8 +121,16 @@ class Dataset:
             except (OSError, ValueError) as exc:
                 self.problems.append(f"{path.name}: {exc}")
                 continue
-            runs.setdefault((header.get("node"), header.get("run_id")), []).append((path, header, index))
-        for (node, _run), parts in runs.items():
+            # A node that restarted during a run counts its clock from zero again: each such stretch
+            # ("resumed" in the header) gets its own fit through its own time marks.
+            runs.setdefault((header.get("node"), header.get("run_id"), header.get("resumed", 0)), []).append((path, header, index))
+        ends: dict[tuple, float] = {}
+        self.resumed: dict[str, int] = {}
+        self.clocks: list[dict] = []          # per node, run and restart: how well its clock was tied to UTC
+        self._files: list[tuple] = []         # (run file, node, its clock)
+        for (node, run_id, resumed), parts in sorted(runs.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]), kv[0][2])):
+            if resumed:
+                self.resumed[node] = max(self.resumed.get(node, 0), resumed)
             pairs = []
             for path, _header, index in parts:
                 rows = np.nonzero(index["type"] == TIME_PAIR)[0]
@@ -118,31 +140,47 @@ class Dataset:
                             f.seek(int(index["offset"][r]))
                             pairs.append((int(index["t_us"][r]), int.from_bytes(f.read(8), "little")))
             header0 = parts[0][1]
-            if len(pairs) >= 2:
-                to_ns = fit_clock(sorted(set(pairs)))["to_utc_ns"]
+            fit = fit_clock(sorted(set(pairs))) if len(pairs) >= 2 else None
+            self.clocks.append({"node": node, "run_id": run_id, "resumed": resumed, "files": len(parts),
+                                "time_marks": len(set(pairs)),
+                                **({k: fit[k] for k in ("rate_error_ppm", "residual_rms_us", "residual_max_us", "span_s")}
+                                   if fit else {})})
+            if fit:
+                to_ns = fit["to_utc_ns"]
                 clock = lambda t_us, to_ns=to_ns: np.asarray(to_ns(t_us), dtype=np.float64) / 1e9   # noqa: E731
             else:
                 first = min((int(ix["t_us"][ix["type"] == SAMPLES].min()) for _, _, ix in parts
                              if (ix["type"] == SAMPLES).any()), default=0)
                 start_s = (header0.get("start_utc_ns") or 0) / 1e9
+                if resumed and not start_s:
+                    # No time marks reached this stretch: its place in time is not known. It is put one second
+                    # after the stretch before it, which is the earliest it can have been.
+                    start_s = ends.get((node, run_id), 0.0) + 1.0
+                    self.problems.append(f"{node}: the stretch recorded after restart {resumed} holds fewer than two time "
+                                         f"marks; its times are a guess (placed right after the stretch before it)")
+                else:
+                    self.problems.append(f"{node}: fewer than two time marks; times count from the run's start time")
                 clock = lambda t_us, a=start_s, b=first: a + (np.asarray(t_us, dtype=np.float64) - b) / 1e6   # noqa: E731
-                self.problems.append(f"{node}: fewer than two time marks; times count from the run's start time")
             for path, header, index in parts:
                 self.simulated |= bool(header.get("simulated"))
+                self._files.append((path, node, clock))
                 for si, info in enumerate(header["streams"]):
                     rows = (index["type"] == SAMPLES) & (index["stream"] == si)
-                    stream = self.streams.setdefault(info["device"], _Stream(info, node, clock))
-                    stream.pieces.append((path, np.column_stack([index[k][rows] for k in
-                                                                 ("t_us", "offset", "length", "flags", "seq")])))
-        starts = [float(s.clock(s.blocks[0, 0])) for s in self.streams.values() if len(s.blocks)]
+                    stream = self.streams.setdefault(info["device"], _Stream(info, node))
+                    block_rows = np.column_stack([index[k][rows] for k in ("t_us", "offset", "length", "flags", "seq")])
+                    stream.pieces.append((path, block_rows, clock))
+                    if len(block_rows):
+                        last = block_rows[np.argmax(block_rows[:, 0])]
+                        end = float(clock(last[0])) + last[2] / stream.sample_bytes / float(info["rate_hz"])
+                        ends[(node, run_id)] = max(ends.get((node, run_id), 0.0), end)
+        starts = [float(s.utc[0]) for s in self.streams.values() if len(s.blocks)]
         ends = [self._end(s) for s in self.streams.values() if len(s.blocks)]
         self.t0 = min(starts) if starts else 0.0
         self.t1 = max(ends) if ends else 0.0
 
     @staticmethod
     def _end(s: _Stream) -> float:
-        last = s.blocks[-1]
-        return float(s.clock(last[0])) + last[2] / s.sample_bytes / float(s.info["rate_hz"])
+        return float(s.utc[-1]) + s.blocks[-1][2] / s.sample_bytes / float(s.info["rate_hz"])
 
     @property
     def duration_s(self) -> float:
@@ -157,7 +195,7 @@ class Dataset:
             b = s.blocks
             rows.append({"device": d, "node": s.node, "rate_hz": s.info["rate_hz"], "channels": s.info["channels"],
                          "unit": s.info.get("unit", ""), "samples": int(b[:, 2].sum() // s.sample_bytes),
-                         "start_s": float(s.clock(b[0, 0])) - self.t0 if len(b) else None,
+                         "start_s": float(s.utc[0]) - self.t0 if len(b) else None,
                          "end_s": self._end(s) - self.t0 if len(b) else None,
                          "blocks_flagged_lost": int((b[:, 3] & FLAG_LOST > 0).sum()), "files": len(s.pieces)})
         return pd.DataFrame(rows)
@@ -181,8 +219,7 @@ class Dataset:
         t_end = as_utc_seconds(end, self.t0) if end is not None else (t_start + seconds if seconds is not None else self.t1 + 1)
         if not len(b):
             return Part(device, np.zeros(0), np.zeros((0, len(channels))), channels, info.get("unit", ""), rate, self.t0)
-        t_blocks = s.clock(b[:, 0])
-        n_blocks = b[:, 2] // s.sample_bytes
+        t_blocks = s.utc
         first = max(int(np.searchsorted(t_blocks, t_start, side="right")) - 1, 0)
         last = int(np.searchsorted(t_blocks, t_end, side="left"))
         if last <= first:
@@ -238,6 +275,38 @@ class Dataset:
             if len(part):
                 yield part
             t += seconds
+
+    def events(self):
+        """The text events the loggers wrote into their run files (restarts, faults, GPS sentences), as a table."""
+        import pandas as pd
+
+        from .runfile import EVENT, scan_run
+
+        rows = []
+        for path, node, clock in self._files:
+            blocks = scan_run(path, payload_types=(EVENT,))
+            next(blocks)
+            for btype, _stream, t_us, _seq, _flags, payload in blocks:
+                if btype == EVENT and payload is not None:
+                    t = float(clock(t_us))
+                    rows.append({"t_s": t - self.t0, "utc": pd.to_datetime(t, unit="s", utc=True), "node": node,
+                                 "text": payload.decode("utf-8", "replace")})
+        return pd.DataFrame(rows, columns=["t_s", "utc", "node", "text"]).sort_values("t_s").reset_index(drop=True)
+
+    def gps(self):
+        """The GPS fixes among the events: time, position, speed and course over ground (the direction of
+        travel, which is not the heading when the vessel drifts or crabs)."""
+        import pandas as pd
+
+        from .pinode import parse_rmc
+
+        rows = []
+        for e in self.events().itertuples():
+            fix = parse_rmc(e.text) if "RMC" in e.text[:8] else None
+            if fix and fix["valid"]:
+                rows.append({"t_s": e.t_s, "utc": e.utc, "gps_utc": fix["utc"], "lat_deg": fix["lat_deg"],
+                             "lon_deg": fix["lon_deg"], "speed_kn": fix["speed_kn"], "course_deg": fix["course_deg"]})
+        return pd.DataFrame(rows, columns=["t_s", "utc", "gps_utc", "lat_deg", "lon_deg", "speed_kn", "course_deg"])
 
     # ---- what else the session folder holds -------------------------------------------------------------
     def marks(self):

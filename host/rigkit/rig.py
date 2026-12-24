@@ -18,7 +18,7 @@ from .capture import read_capture
 from .library import Library
 from .protocol import Msg, pack_file_read
 from .simnode import SimNode
-from .transport import Bus, BusError, LoopbackTransport, open_transport
+from .transport import Bus, BusError, LoopbackTransport, NodeError, open_transport
 
 
 def stream_of(cfg: dict, lib: Library, device_id: str) -> dict:
@@ -212,12 +212,38 @@ class Rig:
                 out[node] = None
         return out
 
-    def arm(self, run_id: str, start_in_s: float = 5.0, clock=time.time_ns) -> int:
+    def arm(self, run_id: str, start_in_s: float = 5.0, clock=time.time_ns, resume: bool = True) -> int:
+        """Start a run on every node at one agreed time. With ``resume`` (the default) a node that loses
+        power during the run goes on recording it in a new part file when it is back; ``resume=False``
+        leaves a restarted node idle."""
         start_utc_ns = clock() + int(start_in_s * 1e9)
         for node in self.remote_nodes():
-            self.bus.request_json(self.addresses[node], Msg.ARM, {"run_id": run_id, "start_utc_ns": start_utc_ns})
+            self.bus.request_json(self.addresses[node], Msg.ARM, {"run_id": run_id, "start_utc_ns": start_utc_ns,
+                                                                  "resume": int(resume)})
         return start_utc_ns
 
-    def stop(self, stop_utc_ns: int = 0) -> None:
+    def running(self) -> dict[str, dict]:
+        """The nodes that are recording now: name -> their status. For picking a run up again after this
+        computer or its notebook was restarted; nothing is changed on the nodes."""
+        out = {}
         for node in self.remote_nodes():
-            self.bus.request_json(self.addresses[node], Msg.STOP, {"stop_utc_ns": stop_utc_ns})
+            try:
+                status = self.bus.request_json(self.addresses[node], Msg.STATUS, retries=0)
+            except (BusError, NodeError):
+                continue
+            if status.get("state") == "running":
+                out[node] = status
+        return out
+
+    def stop(self, stop_utc_ns: int = 0) -> None:
+        """Stop the run on every node. A node that does not answer does not keep the others from being
+        stopped: all are asked, and the ones that did not confirm are named in the error raised at the end."""
+        silent = []
+        for node in self.remote_nodes():
+            try:
+                self.bus.request_json(self.addresses[node], Msg.STOP, {"stop_utc_ns": stop_utc_ns})
+            except BusError as exc:
+                silent.append(f"{node} ({exc})")
+        if silent:
+            raise BusError("stopped the others, but no confirmation from: " + "; ".join(silent)
+                           + ". These may still be recording: ask again when they answer.")
