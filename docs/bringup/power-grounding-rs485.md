@@ -72,7 +72,7 @@ Bench procedure, with the cable at its full length:
 3. Fit termination at the two end stations and repeat 1 and 2.
 4. If the idle voltage fell below 0.3 V or errors appeared, either leave termination off and say so in the configuration's `basis`, or add the bias resistors at one always-powered end station.
 
-The configuration checker asks for exactly two terminated stations on an RS485 link; a line run without termination needs that check relaxed, which is not done yet.
+The configuration checker asks for exactly two terminated stations on an RS485 link. A line run without termination on purpose is marked `"terminated": false` on the link, with the measurement named in its `basis`; the checker then asks that no station has termination on.
 
 ## 5. A timing pulse to several boards
 

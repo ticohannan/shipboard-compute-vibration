@@ -179,7 +179,7 @@ Points of the design:
 - no two devices share an I2C address on one bus; two I2S microphones are not both left;
 - no pin has two users, except several devices on one shared bus. Port overlaps are found this way: moving an IIS3DWB to `SPI1` on Teensy A is refused because its MISO is pin 1, which the RS485 transceiver uses as `Serial1` TX;
 - every used pin is on the board's header;
-- RS485 addresses are unique and exactly two stations have termination on; LAN addresses are unique.
+- RS485 addresses are unique and exactly two stations have termination on, or none when the link is marked `"terminated": false` (a short line run without it on purpose); LAN addresses are unique.
 - in a `power` section: every load's source exists, no fuse is below its load's peak current, and no source is loaded above its rating.
 
 `rigkit.power` works on the same section without hardware: `budget` adds up each source's loads, `ground_groups` lists which grounds are joined and whether each group reaches earth, `ground_loops` names every connection that closes a ring, and `open_grounds` lists the connections that must stay open, marking those whose closing would make a loop. `report_text` prints all of it. Rules and a bench test: [../bringup/power-grounding-rs485.md](../bringup/power-grounding-rs485.md).
@@ -795,7 +795,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Live collector, dashboard page, replay, marks | Version 1 | 21 tests: simulated nodes, the firmware's node code during a run, a silent test PC, recorded files | No |
 | Camera feed and recording with read-time stamps | Version 1 | Synthetic frames | No |
 | Reduced live signal and preview (section 13.1) | Version 1, in firmware and Python node | 12 tests on both | No |
-| Power section: budget, ground groups and loops, open connections | Version 1 | 7 tests on the example configuration | No rig wired to such a plan yet |
+| Power section: budget, ground groups and loops, open connections | Version 1 | 8 tests on the example configuration; notebook section 3.6 | No rig wired to such a plan yet |
 | Faster bulk path for Teensy data | No | | |
 
 The checks for the first runs on hardware, stage by stage, are in [../bringup/orchestration-first-runs.md](../bringup/orchestration-first-runs.md). The checklist for starting the whole chain on board is [../bringup/vessel-startup-checklist.md](../bringup/vessel-startup-checklist.md). Next steps, in order: bench bring-up of `rig_node` on one Teensy with the laptop as bus master; the Pi service on the Pi with GPS; the agent on the test PC with a reference pass and a diagnostics snapshot; a full dry run on the bench.

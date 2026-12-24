@@ -210,9 +210,15 @@ def validate(cfg: dict, lib: Library) -> list[str]:
             if len(set(addrs)) != len(addrs) or None in addrs:
                 problems.append(f"link '{link_id}': every station needs its own address")
             n_term = sum(1 for st in stations if st.get("termination"))
-            if n_term != 2:
+            if link.get("terminated") is False:
+                # A short line run without termination on purpose (see docs/bringup/power-grounding-rs485.md).
+                if n_term:
+                    problems.append(f"link '{link_id}': marked as run without termination, but {n_term} "
+                                    "station(s) have the 120 ohm termination on")
+            elif n_term != 2:
                 problems.append(f"link '{link_id}': {n_term} stations have the 120 ohm termination on; "
-                                "it belongs on exactly the two stations at the ends of the cable")
+                                "it belongs on exactly the two stations at the ends of the cable, or the link "
+                                "is marked \"terminated\": false when a short line runs without it")
         if link["type"] == "ethernet":
             ips = [st.get("ip") for st in stations]
             if len(set(ips)) != len(ips) or None in ips:

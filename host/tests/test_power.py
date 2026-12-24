@@ -65,3 +65,14 @@ def test_floating_rig_has_no_loop_when_the_laptop_is_unplugged(cfg):
     assert not logic["earthed"]
     rows = {tuple(r["between"]): r for r in power.open_grounds(c)}
     assert not rows[("teensy_a", "test_pc")]["would_close_loop"]
+
+
+def test_rs485_line_may_run_without_termination_when_marked(cfg, lib):
+    c = copy.deepcopy(cfg)
+    for st in c["links"]["rs485"]["stations"]:
+        st["termination"] = False
+    assert any("termination" in p for p in config.validate(c, lib))
+    c["links"]["rs485"]["terminated"] = False
+    assert config.validate(c, lib) == []
+    c["links"]["rs485"]["stations"][0]["termination"] = True
+    assert any("marked as run without termination" in p for p in config.validate(c, lib))
