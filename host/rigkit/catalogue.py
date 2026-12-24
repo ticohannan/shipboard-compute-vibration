@@ -71,7 +71,8 @@ def session_row(folder, refresh: bool = False) -> dict:
     row["jobs"], row["jobs_not_ok"] = sum(jobs.values()), sum(v for k, v in jobs.items() if k != "ok")
     offload = json.loads((folder / "offload.json").read_text(encoding="utf-8")) if (folder / "offload.json").exists() else None
     row["offloaded"] = "no record" if offload is None else (
-        "verified" if offload["files"] and all(all(f["copies_ok"]) for f in offload["files"]) else "problems")
+        "problems" if not offload["files"] or not all(all(f["copies_ok"]) for f in offload["files"]) else
+        "certified" if offload.get("certified") else "checked")
     row["copies"] = min((len(f["copies"]) for f in offload["files"]), default=0) if offload else 0
     try:
         kept.write_text(json.dumps({**row, "_stamp": _stamp(folder)}, indent=1), encoding="utf-8")

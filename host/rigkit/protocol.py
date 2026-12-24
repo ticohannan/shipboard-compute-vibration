@@ -38,6 +38,7 @@ class Msg:
     ARM = 0x20           # JSON: run_id, start_utc_ns
     STOP = 0x21          # JSON: stop_utc_ns (0 = now)
     PREVIEW = 0x22       # JSON: on (1 or 0): sample without recording, for PEEK and LIVE before a run
+    OUTPUT = 0x23        # JSON: device, and on (1 or 0), level (0 to 255) or flash_ms -> its state and the node time
     SELFTEST = 0x30      # JSON: test name and arguments -> JSON result
     CAPTURE = 0x31       # JSON: device, duration_ms -> JSON: file name and size
     PEEK = 0x32          # JSON: device -> JSON: statistics of the latest block

@@ -169,6 +169,23 @@ class LinuxNode(Node):
                 devices[dev_id] = {"kind": "temperature", "rate_hz": 1.0, "channels": ["temp_c"],
                                    "rom_id": dev.get("rom_id")}
         self.devices = devices
+        self.load_outputs(view.get("devices", {}))
+
+    def output_write(self, pin, level: int) -> None:
+        """Drive a GPIO with Raspberry Pi OS's ``pinctrl`` (on or off; no dimming). Switching takes some
+        milliseconds after the time was read, so the Pi's outputs are for lights; sync flashes belong on
+        the Teensys. Not yet run on a Pi."""
+        import shutil
+        import subprocess
+
+        number = str(pin).upper().replace("GPIO", "")
+        if shutil.which("pinctrl") and number.isdigit():
+            subprocess.run(["pinctrl", "set", number, "op", "dh" if level >= 128 else "dl"], check=False, timeout=2)
+
+    def log_event(self, text: str, local_us: int | None = None) -> None:
+        with self._run_lock:
+            if self._writer is not None:
+                self._writer.event(self.local_us() if local_us is None else local_us, text)
 
     def _probe_names(self) -> dict[str, str]:
         """Device id -> Linux 1-Wire name. Configured rom_id wins; the rest are matched in sorted order."""

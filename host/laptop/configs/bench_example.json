@@ -694,6 +694,82 @@
           0.2
         ]
       }
+    },
+    "sync_led_a": {
+      "part": "led",
+      "node": "teensy_a",
+      "pins": {
+        "out": "2"
+      },
+      "location": "in view of both cameras",
+      "settings": {
+        "role": "sync",
+        "flash_ms": 100,
+        "flash_period_s": 10
+      },
+      "components": [
+        {
+          "type": "resistor",
+          "role": "series",
+          "value_ohm": 330,
+          "between": [
+            "out",
+            "LED anode"
+          ],
+          "fitted": true
+        }
+      ],
+      "basis": "assumed: pin, LED and resistor not chosen yet (docs/bringup/leds-sync-and-light.md)"
+    },
+    "sync_led_b": {
+      "part": "led",
+      "node": "teensy_b",
+      "pins": {
+        "out": "4"
+      },
+      "location": "in view of both cameras",
+      "settings": {
+        "role": "sync",
+        "flash_ms": 100,
+        "flash_period_s": 10
+      },
+      "components": [
+        {
+          "type": "resistor",
+          "role": "series",
+          "value_ohm": 330,
+          "between": [
+            "out",
+            "LED anode"
+          ],
+          "fitted": true
+        }
+      ],
+      "basis": "assumed: pin, LED and resistor not chosen yet (docs/bringup/leds-sync-and-light.md)"
+    },
+    "case_light_1": {
+      "part": "led",
+      "node": "teensy_b",
+      "pins": {
+        "out": "2"
+      },
+      "location": "inside the case, lighting the tags",
+      "settings": {
+        "role": "light"
+      },
+      "basis": "assumed: pin not chosen; the light needs a driver and its own supply (docs/bringup/leds-sync-and-light.md)"
+    },
+    "case_light_2": {
+      "part": "led",
+      "node": "teensy_b",
+      "pins": {
+        "out": "3"
+      },
+      "location": "inside the case, lighting the tags",
+      "settings": {
+        "role": "light"
+      },
+      "basis": "assumed: pin not chosen; the light needs a driver and its own supply (docs/bringup/leds-sync-and-light.md)"
     }
   },
   "frames": {

@@ -17,7 +17,8 @@ error marks.
 Without ``thorough=True`` the sample checks look at up to ``max_chunks`` stretches of ``chunk_s``
 spread evenly over each sensor's record, which takes seconds on a record of hours; the block and
 clock checks always cover everything. The limits are assumed starting values (``LIMITS``), not
-requirements taken from a standard: set them for the measurement at hand.
+requirements taken from a standard: set them for the measurement at hand, per call or as
+``experiment.quality_limits`` in the configuration.
 """
 
 from __future__ import annotations
@@ -203,8 +204,9 @@ def check(source, thorough: bool = False, limits: dict | None = None, chunk_s: f
 
     from . import offload
 
-    lim = {**LIMITS, **(limits or {})}
     ds = source if isinstance(source, Dataset) else Dataset(source)
+    # the experiment's own limits (experiment.quality_limits in the configuration) over the defaults, the call's over both
+    lim = {**LIMITS, **((ds.cfg or {}).get("experiment", {}).get("quality_limits") or {}), **(limits or {})}
     findings = [{"level": "fail", "subject": "files", "text": p} for p in ds.problems if "time marks" not in p]
     if not ds.streams:
         findings.append({"level": "fail", "subject": "files", "text": "no run files found in the folder"})

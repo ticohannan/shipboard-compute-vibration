@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import struct
 import time
 import zlib
@@ -38,6 +39,8 @@ class Node:
         self.config_text = bytearray()
         self.config_sha = None
         self.dropped_samples = 0
+        self.outputs: dict[str, dict] = {}     # LEDs on pins: sync flashes and lights (load_outputs)
+        self.run_events: list[tuple[int, str]] = []   # (node time, text) for the run file, where a subclass keeps them
         self.resumes = 0          # how often the current run was taken up again after a restart
         self.part = 0             # number of the run's part file being written
         self._sync_latch: dict[int, int] = {}
@@ -56,6 +59,57 @@ class Node:
     def acquire(self, device_id: str, seconds: float) -> tuple[dict, np.ndarray]:
         """Record ``seconds`` of one device: (capture header, raw samples shaped (n, channels))."""
         raise NotImplementedError
+
+    MAX_OUTPUTS = 4
+
+    def load_outputs(self, devices: dict) -> None:
+        """Take the LEDs on this node's pins from the configuration's devices (part ``led``), as the firmware
+        does: role ``sync`` flashes at an instant written into the run file, role ``light`` is switched."""
+        self.outputs = {}
+        for dev_id, dev in devices.items():
+            pin = (dev.get("pins") or {}).get("out")
+            if dev.get("part") != "led" or pin is None or len(self.outputs) >= self.MAX_OUTPUTS:
+                continue
+            s = dev.get("settings") or {}
+            self.outputs[dev_id] = {"pin": pin, "role": "light" if s.get("role") == "light" else "sync",
+                                    "active_low": bool(s.get("active_low", False)), "flash_ms": int(s.get("flash_ms", 100)),
+                                    "period_s": float(s.get("flash_period_s", 10)) if s.get("role") != "light" else 0.0,
+                                    "level": 0, "flashes": 0}
+            self.output_write(pin, 255 if self.outputs[dev_id]["active_low"] else 0)
+
+    def output_write(self, pin, level: int) -> None:
+        """Drive an output pin: 0 off, 255 on, between dimmed. Board hook; nothing to drive here."""
+
+    def log_event(self, text: str, local_us: int | None = None) -> None:
+        """Put an event into the run file. Here it is kept for the subclass that writes the file."""
+        self.run_events.append((self.local_us() if local_us is None else local_us, text))
+
+    def _output(self, args: dict):
+        out = self.outputs.get(args.get("device"))
+        if out is None:
+            return Status.NOT_FOUND, str(args.get("device")).encode()
+        now = self.local_us()
+        drive = lambda level: self.output_write(out["pin"], 255 - level if out["active_low"] else level)   # noqa: E731
+        flash_ms = float(args.get("flash_ms") or 0)
+        if flash_ms > 0:
+            if flash_ms > 5000:
+                return Status.BAD_ARGUMENT, b"flash_ms above 5000"
+            drive(255)
+            out["flashes"] += 1
+            if self.state == "running":
+                self.log_event(json.dumps({"output": args["device"], "flash_ms": int(flash_ms), "n": out["flashes"]},
+                                          separators=(",", ":")), now)
+            threading.Timer(flash_ms / 1000.0, lambda: drive(out["level"])).start()
+        elif "level" in args or "on" in args:
+            level = float(args["level"]) if "level" in args else (255 if args["on"] else 0)
+            if not 0 <= level <= 255:
+                return Status.BAD_ARGUMENT, b"level 0 to 255"
+            out["level"] = int(level)
+            drive(out["level"])
+            if self.state == "running":
+                self.log_event(json.dumps({"output": args["device"], "level": out["level"]}, separators=(",", ":")), now)
+        return self._json({"device": args["device"], "role": out["role"], "level": out["level"], "flashes": out["flashes"],
+                           "t_local_us": now})
 
     def selftest(self, args: dict) -> dict | None:
         """Result of a self-test, or None when the test name is unknown."""
@@ -252,12 +306,18 @@ class Node:
                 return Status.BAD_ARGUMENT, b"hash differs"
             self.config_sha = sha.hex()
             self.file_write("node.json", bytes(self.config_text))
+            try:
+                self.load_outputs(json.loads(bytes(self.config_text)).get("devices", {}))
+            except ValueError:
+                pass
             return Status.OK, b""
         if mtype == Msg.CONFIG_HASH:
             return self._json({"sha256": self.config_sha})
         if self.state == "preview" and mtype in (Msg.ARM, Msg.STOP, Msg.SELFTEST, Msg.CAPTURE, Msg.CONFIG_PUT,
                                                  Msg.CONFIG_COMMIT, Msg.FILE_DELETE):
             self.state = "idle"       # anything that needs the sensors or the card for itself ends a preview
+        if mtype == Msg.OUTPUT:
+            return self._output(json.loads(payload))
         if mtype == Msg.PREVIEW:
             on = bool(json.loads(payload).get("on")) if payload else False
             if on and self.state not in ("idle", "preview"):
@@ -271,6 +331,9 @@ class Node:
             args = json.loads(payload)
             self.run_id, self.start_utc_ns = args["run_id"], args.get("start_utc_ns", 0)
             self.resumes = self.part = 0
+            self.run_events = []
+            for out in self.outputs.values():
+                out["flashes"] = 0
             if args.get("resume", 1):       # the marker that lets a restarted node take the run up again
                 self.file_write("run.state", json.dumps({"run_id": self.run_id, "resumes": 0}).encode())
             self.state = "running"

@@ -319,3 +319,57 @@ def test_firmware_takes_a_run_up_again_after_losing_power(emulator, cfg, lib, tm
     time.sleep(0.3)
     assert rig.bus.request_json(2, Msg.STATUS)["state"] == "idle"
     transport.close()
+
+
+def check_outputs(rig):
+    """LED outputs, the same checks for the firmware's node code and for the Python node."""
+    import json
+
+    from rigkit import config
+
+    rig.cfg = config.set_value(rig.cfg, "devices.sync_led_a.settings.flash_period_s", 0.4)
+    for node in ("teensy_a", "teensy_b"):
+        rig.push_config(node)
+    table = rig.outputs().set_index("device")
+    assert list(table.role) == ["sync", "sync", "light", "light"] and (table.level == 0).all()
+    assert rig.output("case_light_1", on=True)["level"] == 255 and rig.output("case_light_1", level=40)["level"] == 40
+    assert rig.output("case_light_1")["level"] == 40                         # asking alone changes nothing
+    with pytest.raises(NodeError):
+        rig.output("case_light_1", level=300)
+    with pytest.raises(NodeError):
+        rig.bus.request_json(2, Msg.OUTPUT, {"device": "case_light_1", "on": 1})       # that LED is on the other logger
+    with pytest.raises(NodeError):
+        rig.output("sync_led_a", flash_ms=60000)
+    idle = rig.output("sync_led_a", flash_ms=20)
+    assert idle["flashes"] == 1 and idle["role"] == "sync" and idle["t_local_us"] > 0
+    rig.time_sync(count=3, interval_s=0.05)
+    for address in (2, 3):
+        rig.bus.request_json(address, Msg.ARM, {"run_id": "leds", "start_utc_ns": 0})
+    time.sleep(1.5)
+    by_hand = rig.output("sync_led_b", flash_ms=30)
+    rig.output("case_light_2", on=True)
+    time.sleep(0.2)
+    for address in (2, 3):
+        rig.bus.request_json(address, Msg.STOP, {"stop_utc_ns": 0})
+    events = {}
+    for node in ("teensy_a", "teensy_b"):
+        parts = sorted(f["name"] for f in rig.list_files(node) if f["name"].startswith("run_leds_p"))     # a run can span part files
+        events[node] = [(t, json.loads(text)) for name in parts for t, text in read_run(rig.read_file(node, name)).events
+                        if text.startswith('{"output"')]
+    a = [(t, e) for t, e in events["teensy_a"] if e["output"] == "sync_led_a"]
+    assert len(a) >= 2 and [e["n"] for _, e in a] == list(range(1, len(a) + 1)) and all(e["flash_ms"] == 100 for _, e in a)
+    gaps = np.diff([t for t, _ in a]) / 1e6
+    assert ((gaps > 0.39) & (gaps < 0.56)).all()              # the period, plus up to 0.1 s of spread, plus the loop
+    b = dict((e["output"], (t, e)) for t, e in events["teensy_b"])
+    assert b["sync_led_b"][1] == {"output": "sync_led_b", "flash_ms": 30, "n": 1}
+    assert abs(b["sync_led_b"][0] - by_hand["t_local_us"]) < 50               # the instant written is the instant reported
+    assert b["case_light_2"][1] == {"output": "case_light_2", "level": 255}
+    assert rig.output("sync_led_b")["flashes"] == 1
+
+
+def test_led_outputs_on_the_firmware_node(rig):
+    check_outputs(rig)
+
+
+def test_led_outputs_on_the_python_node(cfg, lib):
+    check_outputs(Rig.simulated(cfg, lib))

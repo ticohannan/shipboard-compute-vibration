@@ -95,5 +95,15 @@
     "stream": {"rate_hz": 30, "bytes_per_sample": 60000, "channels": ["frame"]},
     "settings": {"width": {"default": 1280}, "height": {"default": 720}, "fps": {"default": 30}, "tag_family": {"default": "tag36h11"}},
     "source": "assumed: camera model, frame size and compressed frame size are not chosen yet"
+  },
+  "led": {
+    "name": "LED (sync flash or light)",
+    "kind": "output",
+    "bus_types": [],
+    "signals": {"out": {"needs": "digital", "device_pin": "anode through its resistor, or the driver's input"}},
+    "power": {"GND": ["cathode, or the driver's ground"]},
+    "stream": {"rate_hz": 0, "bytes_per_sample": 0, "channels": [], "enabled": false},
+    "settings": {"role": {"options": ["sync", "light"], "default": "sync"}, "flash_ms": {"default": 100}, "flash_period_s": {"default": 10}, "active_low": {"default": false}},
+    "source": "docs/bringup/leds-sync-and-light.md"
   }
 }

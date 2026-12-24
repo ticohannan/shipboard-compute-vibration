@@ -140,6 +140,6 @@ Run in this order. Each builds on the previous one.
 ### Next firmware steps
 
 1. Raw logging: read every 26.7 kHz sample (FIFO plus data-ready interrupt) and stream binary over USB or write to the SD card.
-2. Servo drive: generate θ(t) = θ₀ sin(2πft) as a pulse width updated at 50 to 330 Hz [DS] from a hardware timer on pin 9, and log the commanded pulse width in the same file as the acceleration.
+2. Servo drive: `firmware/teensy/servo_swing` commands θ(t) = θ₀ sin(2πft) on pin 9, 50 times a second, and prints the commanded angle and pulse width over USB. It does not yet log them in the same file as the acceleration; the sensor's own gyroscope or a camera gives what the arm really did ([servo-swing-arm.md](servo-swing-arm.md)).
 
 Prepared with assistance from AI.

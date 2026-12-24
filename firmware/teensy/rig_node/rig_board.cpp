@@ -428,6 +428,14 @@ class TeensyHal : public Hal {
     return n;
   }
 
+  // -- outputs --
+  void outputMode(int pin) override { pinMode(pin, OUTPUT); }
+  void outputWrite(int pin, int level) override {
+    if (level <= 0) digitalWrite(pin, LOW);
+    else if (level >= 255) digitalWrite(pin, HIGH);
+    else analogWrite(pin, level);  // dimming: on pins with PWM only
+  }
+
   // -- self-tests --
   bool selftest(const char *name, const char *args, const char *argsEnd, char *out, size_t cap) override {
     for (int i = 0; i < nDevs; i++)

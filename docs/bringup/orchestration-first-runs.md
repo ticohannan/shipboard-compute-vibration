@@ -133,6 +133,23 @@ Each check names what to note; none of these has run on hardware.
 14. Knock on the case five times, two seconds apart, during a run. `synccheck.tap_alignment`: note each logger's mean offset and spread. This is the measured alignment between the two Teensys; compare it with the clock fits' scatter.
 15. Switch a lamp on and off in view of both cameras: note the offset between them.
 
+**LEDs and lights** (`leds-sync-and-light.md` has the wiring and its own checks).
+
+14a. Flash each sync LED from the notebook (section 9.1): it lights, and each camera sees it.
+14b. A five-minute run with video: `synccheck.led_alignment` has seen every flash of both LEDs in both cameras. Note each camera's `delay_ms`, and `between_loggers` beside the tap result of check 14.
+14c. Lights on, case closed: every tag is found in every frame of a ten-second recording; note the brightness the camera section reports.
+14d. Switch a light during a run: the run file has the event, and no flagged blocks follow it. If there are, the light's supply disturbs a sensor: move its wiring.
+
+**Swing arm** (`servo-swing-arm.md`).
+
+14e. `to 30`, `to -30` on the servo sketch: the measured angle between them is 60°; if not, correct `TRAVEL_DEG`.
+14f. An inertial sensor on the arm, 30° at 1 Hz for a minute: `swingarm.check_imu` gives ratios within a few percent of 1. Note them, the real swing against the command, and `third_order`.
+14g. A tag on the arm, camera along the shaft: `tag_swing` agrees with the sensor's swing; note `camera_offset_ms` beside the LED's `delay_ms`.
+
+**Copies.**
+
+14h. Offload to the laptop, `copy_to` the external drive, `certify` with a name: accepted. With the drive unplugged: refused, naming the files.
+
 **Motion and analysis.**
 
 16. With the rig at rest: `motion.motion_table` gives roll and pitch near the measured tilt and heave near zero; note the heave it reports at rest (its noise floor).

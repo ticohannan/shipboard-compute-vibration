@@ -24,6 +24,8 @@ After a run, section 13 also opens the recorded files directly (`rigkit.dataset`
 
 Section 13 goes on to get the data off the loggers with a SHA-256 and block check of every copy (`rigkit.offload`), judge whether the recording is usable (`rigkit.quality`), write one self-contained report page per session (`rigkit.report`), and analyse it: errors against vibration level, transmissibility, the vibration environment for a test laboratory, slow motion, clock agreement (`rigkit.analysis`, `environment`, `motion`, `synccheck`). In practice mode these work on a made-up session with known content (`rigkit.practice`).
 
+Without a shaker, section 8.5 checks sensors and cameras against an arm swung by a servo (`rigkit.swingarm`, `firmware/teensy/servo_swing`); section 9.1 switches the lights for the tags and the loggers' sync LEDs, which tie the cameras' clocks to the loggers'.
+
 What a session folder holds after that, beside the configuration and the log: `cards/<logger>/` (run files), `offload.json`, `live.jsonl`, `quality.json`, `quality.html`, `report.html`, `catalogue.json`, and in practice mode `faults.jsonl`.
 
 The notebook finds `rigkit` by its folder, so nothing needs installing. To use `rigkit` from another project, run `pip install -e host` or copy the `rigkit` folder.

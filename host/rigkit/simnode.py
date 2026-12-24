@@ -7,6 +7,7 @@ The sensor data it returns is synthetic and is labelled *simulated* everywhere.
 from __future__ import annotations
 
 import io
+import json
 
 import numpy as np
 
@@ -40,6 +41,8 @@ class SimNode(Node):
         # Practice faults (rigkit.faults): "silent", "card_full", "dropping" (blocks lost per status),
         # "sensors" {device: "dead" | "stuck" | "clipping" | "noisy"}.
         self.faults: dict = {}
+        self.load_outputs(self.devices)
+        self.devices = {d: v for d, v in self.devices.items() if v.get("kind") != "output"}
 
     def handle(self, frame):
         if self.faults.get("silent"):
@@ -168,6 +171,16 @@ class SimNode(Node):
                       extra={"simulated": True, "part": self.part, "resumed": self.resumes})
         for local, utc in self._pairs:
             w.time_pair(local, utc)
+        events = list(self.run_events)
+        for k, (dev_id, out) in enumerate(self.outputs.items()):     # the flashes the firmware makes by itself
+            period_us, n = out["period_s"] * 1e6, 0
+            t = self._run_started_us + period_us * (1 + (self.address + k) % 4) / 4 if period_us else None
+            while t is not None and t <= now:
+                n += 1
+                events.append((int(t), json.dumps({"output": dev_id, "flash_ms": out["flash_ms"], "n": n}, separators=(",", ":"))))
+                t += period_us + float(self._rng.integers(0, 100000))
+        for local, text in sorted(events):
+            w.event(local, text)
         for i, (s, raw) in enumerate(zip(streams, data)):
             per_block = max(int(s["rate_hz"] * 0.1), 1)
             for k in range(0, len(raw), per_block):

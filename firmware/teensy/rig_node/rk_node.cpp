@@ -83,6 +83,73 @@ void Node::service() {
     previewStreams();
     if (now - previewTouchUs_ > PREVIEW_STALE_US) endPreview();
   }
+  serviceOutputs(now);
+}
+
+// ---- outputs: sync flash and lights ---------------------------------------------------------------
+
+void Node::loadOutputs() {
+  for (int i = 0; i < nOuts_; i++) hal_.outputWrite(outs_[i].pin, outs_[i].activeLow ? 255 : 0);
+  nOuts_ = 0;
+  const char *end = config_ + configLen_, *devices = jsonFind(config_, end, "devices");
+  if (!devices) return;
+  const char *pos = devices, *key, *dev;
+  int keyLen;
+  while (nOuts_ < MAX_OUTPUTS && jsonNext(pos, end, key, keyLen, dev)) {
+    char part[24] = "", role[16] = "";
+    jsonGetStr(dev, end, "part", part, sizeof(part));
+    if (strcmp(part, "led") != 0) continue;
+    const char *pins = jsonFind(dev, end, "pins"), *settings = jsonFind(dev, end, "settings");
+    double pin = jsonGetNum(pins, end, "out", -1);
+    if (pin < 0 || keyLen >= (int)sizeof(outs_[0].device)) continue;
+    Output &o = outs_[nOuts_++];
+    memset(&o, 0, sizeof(o));
+    memcpy(o.device, key, (size_t)keyLen);
+    o.pin = (int)pin;
+    jsonGetStr(settings, end, "role", role, sizeof(role));
+    o.sync = strcmp(role, "light") != 0;
+    o.activeLow = jsonGetNum(settings, end, "active_low", 0) != 0;
+    o.flashMs = (uint32_t)jsonGetNum(settings, end, "flash_ms", 100);
+    o.periodUs = o.sync ? (uint64_t)(jsonGetNum(settings, end, "flash_period_s", 10) * 1e6) : 0;
+    hal_.outputMode(o.pin);
+    hal_.outputWrite(o.pin, o.activeLow ? 255 : 0);
+  }
+}
+
+void Node::outputDrive(Output &o, int level) {
+  hal_.outputWrite(o.pin, o.activeLow ? 255 - level : level);
+}
+
+// Switches the LED on now for ms and, during a run, writes the instant into the run file. The time is
+// read immediately before the pin is switched; when the LED goes off again depends on the main loop
+// and is not used for anything.
+void Node::outputFlash(Output &o, uint32_t ms) {
+  uint64_t now = hal_.micros64();
+  outputDrive(o, 255);
+  o.offUs = now + (uint64_t)ms * 1000;
+  o.count++;
+  if (run_ == R_RUNNING) {
+    char text[120];
+    int n = snprintf(text, sizeof(text), "{\"output\":\"%s\",\"flash_ms\":%lu,\"n\":%lu}", o.device, (unsigned long)ms,
+                     (unsigned long)o.count);
+    writeBlock(3, 0, now, 0, 0, (const uint8_t *)text, (uint32_t)n);
+  }
+}
+
+void Node::serviceOutputs(uint64_t now) {
+  for (int i = 0; i < nOuts_; i++) {
+    Output &o = outs_[i];
+    if (o.offUs && now >= o.offUs) {
+      o.offUs = 0;
+      outputDrive(o, o.level);
+    }
+    if (run_ == R_RUNNING && o.periodUs && o.nextUs && now >= o.nextUs) {
+      outputFlash(o, o.flashMs);
+      // Up to 100 ms of spread on every period, so that the flashes do not keep step with a camera's frames.
+      outSeed_ = outSeed_ * 1664525u + 1013904223u;
+      o.nextUs += o.periodUs + (outSeed_ >> 8) % 100000u;
+    }
+  }
 }
 
 // ---- preview: sample without recording ------------------------------------------------------------
@@ -251,6 +318,32 @@ int Node::dispatch(uint8_t type, const uint8_t *p, int n, uint64_t tUs, uint8_t 
       return 0;
     }
 
+    case M_OUTPUT: {  // {"device":"..."} with "on":0|1, "level":0..255 or "flash_ms":N; in any state
+      if (!jsonGetStr(js, jsEnd, "device", text, sizeof(text))) return fail(status, ST_BAD_ARGUMENT, out_, "device");
+      Output *o = nullptr;
+      for (int i = 0; i < nOuts_; i++)
+        if (strcmp(outs_[i].device, text) == 0) o = &outs_[i];
+      if (!o) return fail(status, ST_NOT_FOUND, out_, text);
+      uint64_t now = hal_.micros64();
+      double flashMs = jsonGetNum(js, jsEnd, "flash_ms", 0);
+      if (flashMs > 0) {
+        if (flashMs > 5000) return fail(status, ST_BAD_ARGUMENT, out_, "flash_ms above 5000");
+        outputFlash(*o, (uint32_t)flashMs);
+      } else if (jsonFind(js, jsEnd, "level") || jsonFind(js, jsEnd, "on")) {
+        double level = jsonFind(js, jsEnd, "level") ? jsonGetNum(js, jsEnd, "level", 0) : jsonGetNum(js, jsEnd, "on", 0) != 0 ? 255 : 0;
+        if (level < 0 || level > 255) return fail(status, ST_BAD_ARGUMENT, out_, "level 0 to 255");
+        o->level = (int)level;
+        if (!o->offUs) outputDrive(*o, o->level);
+        if (run_ == R_RUNNING) {  // a light changing during a run changes what the cameras see: on the record
+          char ev[100];
+          int en = snprintf(ev, sizeof(ev), "{\"output\":\"%s\",\"level\":%d}", o->device, o->level);
+          writeBlock(3, 0, now, 0, 0, (const uint8_t *)ev, (uint32_t)en);
+        }
+      }
+      return json("{\"device\":\"%s\",\"role\":\"%s\",\"level\":%d,\"flashes\":%lu,\"t_local_us\":%llu}", o->device,
+                  o->sync ? "sync" : "light", o->level, (unsigned long)o->count, (unsigned long long)now);
+    }
+
     case M_PREVIEW: {  // {"on":1}: sample without recording; {"on":0}: back to idle
       bool on = jsonGetNum(js, jsEnd, "on", 0) != 0;
       if (!on) {
@@ -378,6 +471,7 @@ void Node::loadConfig(const char *text, size_t n) {
   sha.finish(digest);
   for (int i = 0; i < 32; i++) snprintf(configSha_ + 2 * i, 3, "%02x", digest[i]);
   hal_.applyConfig(config_, configLen_);
+  loadOutputs();
   memset(peek_, 0, sizeof(peek_));
   liveReset();  // the stream table changed
 }
@@ -519,6 +613,10 @@ void Node::beginRun() {
 
 void Node::startStreams() {
   lastSyncUs_ = hal_.micros64();
+  for (int i = 0; i < nOuts_; i++) {  // first flash part of a period in, at a place that differs between nodes
+    outs_[i].count = 0;
+    outs_[i].nextUs = outs_[i].periodUs ? lastSyncUs_ + outs_[i].periodUs * (uint64_t)(1 + (address + i) % 4) / 4 : 0;
+  }
   for (int i = 0; i < hal_.streamCount() && i < MAX_STREAMS; i++)
     if (!hal_.streamStart(i)) {
       char msg[80];

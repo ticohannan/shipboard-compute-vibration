@@ -46,6 +46,24 @@ def test_flash_alignment_between_cameras(made):
     assert abs((by_camera["cam_1"] - by_camera["cam_0"]) - 100.0) < 1.0        # the second camera's clock, 0.1 s late
 
 
+def test_led_alignment_ties_cameras_to_the_loggers(made):
+    ds, truth = made
+    flashes = ds.flashes()
+    assert set(flashes.device) == {"sync_led_a", "sync_led_b"} and set(flashes.node) == {"teensy_a", "teensy_b"}
+    assert len(flashes) == sum(len(v) for v in truth["flash_times_s"].values()) >= 7
+    seen = synccheck.led_alignment(ds)
+    by = seen.attrs["by_led"].set_index(["camera", "device"])
+    assert seen.seen.all() and (by.seen == by.flashes).all() and abs(by.frame_ms.iloc[0] - 50.0) < 1
+    for led, (x, y) in truth["video"]["led_px"].items():                       # found where it was drawn
+        assert abs(by.loc[("cam_0", led)].x_px - x) < 14 and abs(by.loc[("cam_0", led)].y_px - y) < 14
+    # Camera delay on the logger's clock: nothing for cam_0, 100 ms for cam_1; four flashes each leave about a quarter frame of doubt
+    assert abs(by.loc[("cam_0", "sync_led_a")].delay_ms - 0.0) < 20 and abs(by.loc[("cam_1", "sync_led_a")].delay_ms - 100.0) < 20
+    assert abs((by.loc[("cam_1", "sync_led_a")].offset_ms - by.loc[("cam_0", "sync_led_a")].offset_ms) - 100.0) < 1.0
+    between = seen.attrs["between_loggers"]
+    assert set(between.node) == {"teensy_b"} and (between.clock_difference_ms.abs() < 40).all()      # 4 ms built in: below what four flashes resolve
+    assert len(synccheck.led_alignment(ds, cameras=["no such camera"])) == 0
+
+
 def test_composited_video(made, tmp_path):
     cv2 = pytest.importorskip("cv2")
     from rigkit import compose

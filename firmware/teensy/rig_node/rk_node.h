@@ -49,6 +49,9 @@ class Hal {
   virtual void streamStop(int i) = 0;
   // Copies up to maxSamples waiting samples; never blocks. tFirstUs = node clock of the first one.
   virtual int streamRead(int i, uint8_t *buf, int maxSamples, uint64_t *tFirstUs, uint16_t *flags) = 0;
+  // Output pins (LEDs). level: 0 = off, 255 = fully on, between: dimmed where the pin can do it.
+  virtual void outputMode(int pin) { (void)pin; }
+  virtual void outputWrite(int pin, int level) { (void)pin; (void)level; }
   // Writes a JSON object into out; false when the test name is unknown.
   virtual bool selftest(const char *name, const char *args, const char *argsEnd, char *out, size_t cap) = 0;
 };
@@ -168,6 +171,24 @@ class Node {
   Live *liveSlot(int si);
   void liveReset();
   int live(int si, double rateHz, uint8_t *status);
+  // Outputs: LEDs on pins, from the configuration's devices of part "led". Role "sync": a short flash at
+  // an instant the node writes into its run file, for cameras to see (on command, and by itself every
+  // flash_period_s during a run). Role "light": switched on, off or dimmed on command.
+  static const int MAX_OUTPUTS = 4;
+  struct Output {
+    char device[32];
+    int pin;
+    bool sync, activeLow;
+    int level;                 // as asked for: 0 to 255
+    uint32_t flashMs, count;   // count: flashes since the run began
+    uint64_t periodUs, nextUs, offUs;   // offUs: when a flash in progress ends (0: none)
+  } outs_[MAX_OUTPUTS];
+  int nOuts_ = 0;
+  uint32_t outSeed_ = 12345;
+  void loadOutputs();
+  void outputDrive(Output &o, int level);
+  void outputFlash(Output &o, uint32_t ms);
+  void serviceOutputs(uint64_t now);
   int busSpeed();
   void stats(int si, const uint8_t *data, int nSamples, uint64_t t0Us = 0, bool feedLive = false);
   int findStream(const char *device);

@@ -1,0 +1,85 @@
+# Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+"""The swing arm: kinematics, and the checks against a made-up swing whose content is known."""
+import numpy as np
+import pytest
+
+from rigkit import practice, swingarm
+from rigkit.dataset import Dataset
+
+
+def test_kinematics_against_hand_calculation():
+    t = np.arange(0, 20, 1 / 500.0)
+    r, a_deg, f = 0.15, 30.0, 1.0
+    a, w = np.radians(a_deg), 2 * np.pi * f
+    flat = swingarm.expected(t, r, a_deg, f, "horizontal")
+    assert np.allclose(flat["axial_g"], 1.0) and np.abs(flat["rate_dps"]).max() == pytest.approx(a_deg * w, rel=1e-4)
+    assert swingarm.harmonics(t, flat["tangential_g"], f)["amplitude"][0, 0] == pytest.approx(r * a * w * w / swingarm.G, rel=1e-6)
+    centripetal = swingarm.harmonics(t, flat["radial_g"], f)
+    assert centripetal["mean"][0] == pytest.approx(-r * a * a * w * w / 2 / swingarm.G, rel=1e-6)       # always toward the shaft
+    assert centripetal["amplitude"][1, 0] == pytest.approx(r * a * a * w * w / 2 / swingarm.G, rel=1e-6)
+    hanging = swingarm.expected(np.array([0.0]), r, 0.0, f, "vertical")
+    assert hanging["radial_g"][0] == pytest.approx(-1.0) and hanging["tangential_g"][0] == pytest.approx(0.0)
+    # in a vertical plane the reading along the swing vanishes at the arm's own pendulum frequency (small swing)
+    f0 = swingarm.pendulum_hz(r)
+    assert f0 == pytest.approx(1.2869, abs=1e-3)
+    still = swingarm.expected(t, r, 2.0, f0, "vertical")
+    assert np.abs(still["tangential_g"]).max() < 1e-4
+    with pytest.raises(ValueError):
+        swingarm.expected(t, r, a_deg, f, "sideways")
+    assert swingarm.find_frequency(t, flat["rate_dps"], 1.04) == pytest.approx(1.0, abs=2e-3)
+    limits = swingarm.servo_limits(30.0, 1.0)
+    assert limits["within"] and limits["peak_rate_dps"] == pytest.approx(188.5, abs=0.1)
+    assert not swingarm.servo_limits(45.0, 2.0)["within"] and limits["servo_speed_dps"] == 460.0
+    cx, cy, radius = swingarm.fit_circle(3 + 5 * np.cos(np.linspace(0, 1, 20)), -2 + 5 * np.sin(np.linspace(0, 1, 20)))
+    assert (cx, cy, radius) == pytest.approx((3.0, -2.0, 5.0), abs=1e-6)
+    assert swingarm.time_offset_ms(0.0, 2 * np.pi * 0.05, 1.0) == pytest.approx(50.0)
+
+
+@pytest.fixture(scope="module")
+def swing(tmp_path_factory):
+    pytest.importorskip("cv2")
+    from rigkit import config
+
+    folder = tmp_path_factory.mktemp("swing")
+    cfg = config.load(pytest.importorskip("conftest").EXAMPLE)
+    truth = practice.make_swing(folder, cfg, seconds=12.0, acc_scale=1.05)
+    return Dataset(folder), truth
+
+
+def test_imu_on_the_arm_checks_itself(swing):
+    ds, truth = swing
+    table = swingarm.check_imu(ds, "imu_0", radius_m=truth["radius_m"], frequency_hz=1.02)
+    assert table.attrs["frequency_hz"] == pytest.approx(truth["frequency_hz"], abs=2e-3)
+    assert table.attrs["swing_deg"] == pytest.approx(truth["swing_deg"], rel=0.01)          # the real swing, not the command
+    assert table.attrs["third_order"] < 0.01 and table.attrs["pendulum_hz"] == pytest.approx(1.287, abs=1e-3)
+    rows = table.set_index("quantity")
+    assert rows.loc["along the swing, at f", "ratio"] == pytest.approx(1.0, abs=0.02)
+    assert rows.loc["along the arm, at 2f", "ratio"] == pytest.approx(1.0, abs=0.03)
+    assert rows.loc["along the arm, mean", "ratio"] == pytest.approx(1.0, abs=0.005)
+    wrong_radius = swingarm.check_imu(ds, "imu_0", radius_m=2 * truth["radius_m"], frequency_hz=1.0).set_index("quantity")
+    assert abs(wrong_radius.loc["along the swing, at f", "ratio"] - 1.0) > 0.3          # a wrong radius shows
+    flipped = swingarm.check_imu(ds, "imu_0", radius_m=truth["radius_m"], frequency_hz=1.0, radial="-x").set_index("quantity")
+    assert flipped.loc["along the arm, mean", "ratio"] == pytest.approx(-1.0, abs=0.01)    # and so does an axis the wrong way round
+    with pytest.raises(ValueError):
+        swingarm.check_imu(ds, "acc_0", radius_m=0.15, frequency_hz=1.0)
+
+
+def test_accelerometer_against_the_swing_seen_elsewhere(swing):
+    ds, truth = swing
+    table = swingarm.check_accelerometer(ds, "acc_0", truth["radius_m"], truth["swing_deg"], 1.0).set_index("quantity")
+    assert table.loc["along the swing, at f", "ratio"] == pytest.approx(truth["acc_scale"], abs=0.02)      # reads 5 % high: found
+    assert table.loc["along the arm, mean", "ratio"] == pytest.approx(truth["acc_scale"], abs=0.01)
+
+
+def test_camera_sees_the_same_swing_and_its_delay(swing):
+    ds, truth = swing
+    seen = swingarm.tag_swing(ds.tags(), 1.0, radius_m=truth["radius_m"])
+    assert seen["frames"] > 300 and seen["swing_deg"] == pytest.approx(truth["swing_deg"], rel=0.02)
+    assert seen["radius_px"] == pytest.approx(truth["radius_px"], rel=0.02)
+    assert seen["pivot_px"] == pytest.approx(truth["pivot_px"], abs=4.0)
+    assert seen["px_per_m"] == pytest.approx(truth["radius_px"] / truth["radius_m"], rel=0.02) and seen["residual_deg"] < 0.5
+    offset = swingarm.camera_offset_ms(ds, "imu_0", 1.0, truth["radius_m"])
+    assert offset["offset_ms"] == pytest.approx(1000 * truth["camera_late_s"], abs=4.0)       # a small share of the 33 ms frame
+    assert offset["camera_swing_deg"] == pytest.approx(offset["sensor_swing_deg"], rel=0.02)
+    with pytest.raises(ValueError):
+        swingarm.tag_swing(ds.tags().head(5), 1.0)

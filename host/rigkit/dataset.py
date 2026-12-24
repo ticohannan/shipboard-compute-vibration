@@ -293,6 +293,24 @@ class Dataset:
                                  "text": payload.decode("utf-8", "replace")})
         return pd.DataFrame(rows, columns=["t_s", "utc", "node", "text"]).sort_values("t_s").reset_index(drop=True)
 
+    def flashes(self):
+        """The sync LED flashes the loggers wrote down: when (on the logger's clock, turned into UTC), which
+        logger and LED, and the flash's number in the run."""
+        import pandas as pd
+
+        rows = []
+        for e in self.events().itertuples():
+            if not e.text.startswith('{"output"'):
+                continue
+            try:
+                event = json.loads(e.text)
+            except ValueError:
+                continue
+            if "flash_ms" in event:
+                rows.append({"t_s": e.t_s, "utc": e.utc, "node": e.node, "device": event["output"],
+                             "flash_ms": event["flash_ms"], "n": event.get("n")})
+        return pd.DataFrame(rows, columns=["t_s", "utc", "node", "device", "flash_ms", "n"])
+
     def gps(self):
         """The GPS fixes among the events: time, position, speed and course over ground (the direction of
         travel, which is not the heading when the vessel drifts or crabs)."""

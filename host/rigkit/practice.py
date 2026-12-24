@@ -32,7 +32,7 @@ TRUTH = {   # every value made up
     "heave_period_s": 7.0, "heave_amplitude_m": 0.5, "lines_hz": [30.0, 120.0], "line_amplitude_g": [0.02, 0.01],
     "broadband_g_rms": 0.01, "resonance_hz": 85.0, "resonance_q": 12.0, "slam_hz": 200.0, "slam_peak_g": 0.8,
     "growth": (0.3, 1.0),           # the sea's strength at the start and at the end, as a factor
-    "job_period_s": 0.25, "p_fail_calm": 0.002, "p_fail_rough": 0.10,
+    "job_period_s": 0.25, "p_fail_calm": 0.002, "p_fail_rough": 0.10, "flash_period_s": 5.0, "flash_ms": 100,
     "course_deg": 90.0, "speed_kn": 5.0,
 }
 
@@ -139,6 +139,14 @@ def make_session(folder, cfg: dict, seconds: float = 60.0, start_utc: float | No
         with open(path, "wb") as f:
             w = RunWriter(f, node, "practice", [{k: v for k, v in s.items() if k != "kind"} for s in streams], None,
                           int(t0 * 1e9), extra={"simulated": True, "part": 0, "resumed": 0})
+            for k, led in enumerate(d for d, dev in cfg["devices"].items() if dev.get("part") == "led"
+                                    and dev.get("settings", {}).get("role", "sync") == "sync" and cfgmod.device_node(cfg, d) == node):
+                at, count = truth["flash_period_s"] * (1 + (n + k) % 4) / 4, 0      # each logger's LED at its own times
+                while at < seconds - 1:
+                    count += 1
+                    w.event(local(at), json.dumps({"output": led, "flash_ms": truth["flash_ms"], "n": count}, separators=(",", ":")))
+                    truth.setdefault("flash_times_s", {}).setdefault(led, []).append(float(at))
+                    at += truth["flash_period_s"] + float(rng.uniform(0, 0.1))
             wrong = float((clock_error_s or {}).get(node, 0.0))
             for k in range(int(seconds) + 1):
                 w.time_pair(local(float(k)), int((t0 + k + wrong) * 1e9), k)
@@ -241,10 +249,103 @@ def make_session(folder, cfg: dict, seconds: float = 60.0, start_utc: float | No
                 frame = practice_frame(t)
                 if any(0 <= t - ts < 0.3 for ts in truth["slam_times_s"]):
                     frame = cv2.add(frame, 90)
+                for row, led in enumerate(sorted(truth.get("flash_times_s", {}))):      # the loggers' sync LEDs, top right
+                    if any(0 <= t - tf < truth["flash_ms"] / 1000.0 for tf in truth["flash_times_s"][led]):
+                        frame[16 + 40 * row:32 + 40 * row, 600:616] = 255
                 writer.write(frame)
                 lines.append(f"{k},{int((t0 + t + late) * 1e9)}")
             writer.release()
             (folder / "video" / f"{c}_frames.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        truth["video"] = {"seconds": length, "fps": fps, "camera_late_s": {"cam_0": 0.0, "cam_1": 0.1}}
+        truth["video"] = {"seconds": length, "fps": fps, "camera_late_s": {"cam_0": 0.0, "cam_1": 0.1},
+                          "led_px": {led: [608, 24 + 40 * row] for row, led in enumerate(sorted(truth.get("flash_times_s", {})))}}
+    (folder / "practice_truth.json").write_text(json.dumps(truth, indent=1), encoding="utf-8")
+    return truth
+
+
+def make_swing(folder, cfg: dict, radius_m: float = 0.15, amplitude_deg: float = 30.0, frequency_hz: float = 1.0,
+               seconds: float = 20.0, plane: str = "vertical", imu: str = "imu_0", acc: str = "acc_0", follow: float = 0.9,
+               lag_s: float = 0.03, camera_late_s: float = 0.06, acc_scale: float = 1.0, video: bool = True,
+               start_utc: float | None = None, seed: int = 0, lib=None) -> dict:
+    """A made-up swing-arm session (``rigkit.swingarm``): an inertial sensor and an accelerometer at
+    ``radius_m`` on an arm that a servo swings, and a camera looking along the shaft at a tag on the arm.
+
+    The arm reaches ``follow`` times the commanded amplitude and lags the command by ``lag_s`` (as a
+    servo does); the accelerometer reads ``acc_scale`` times the truth; the camera's times are
+    ``camera_late_s`` late. Sensor axes: x outward along the arm, y in the direction of swing, z along
+    the shaft. Also written: ``servo_swing.csv``, the command as the servo sketch prints it. Returns the truth.
+    """
+    import time
+
+    from . import config as cfgmod
+    from .library import Library
+    from .swingarm import expected
+
+    lib = lib or Library()
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    t0 = float(start_utc if start_utc is not None else time.time() - seconds - 5)
+    swing_deg, phase = follow * amplitude_deg, -2 * np.pi * frequency_hz * lag_s
+    truth = {"radius_m": radius_m, "commanded_deg": amplitude_deg, "swing_deg": swing_deg, "frequency_hz": frequency_hz,
+             "plane": plane, "lag_s": lag_s, "camera_late_s": camera_late_s, "acc_scale": acc_scale, "t0_utc": t0,
+             "seconds": seconds, "imu": imu, "acc": acc, "pivot_px": [320.0, 40.0], "radius_px": 220.0}
+    (folder / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    for k, device in enumerate([imu, acc]):
+        node = cfgmod.device_node(cfg, device)
+        part = lib.part(cfg["devices"][device]["part"])
+        stream = {**part.get("stream", {}), **cfg["devices"][device].get("stream", {})}
+        dtype, scale, unit = _RAW[part["kind"]]
+        rate = float(stream["rate_hz"])
+        t = np.arange(int(seconds * rate)) / rate
+        m = expected(t, radius_m, swing_deg, frequency_hz, plane, phase)
+        xyz = np.stack([m["radial_g"], m["tangential_g"], m["axial_g"]], axis=1)
+        if part["kind"] == "imu":
+            gyro = np.stack([np.zeros_like(t), np.zeros_like(t), m["rate_dps"]], axis=1)
+            x = np.hstack([(xyz + 0.002 * rng.standard_normal(xyz.shape)) / 0.000122, (gyro + 0.05 * rng.standard_normal(gyro.shape)) / 0.0175])
+            x = x[:, : len(stream["channels"])]
+        else:
+            x = acc_scale * xyz + 0.001 * rng.standard_normal(xyz.shape)
+        info = np.iinfo(dtype) if dtype.startswith("int") else None
+        raw = np.clip(np.round(x / scale), info.min, info.max).astype(dtype) if info else x.astype(dtype)
+        path = folder / "cards" / node / "run_swing_p000.rkr"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        offset_us, ppm = 2_000_000 * (k + 1), 12.0 * k
+        local = lambda ts, o=offset_us, p=ppm: int(round(o + ts * (1 + p * 1e-6) * 1e6))        # noqa: E731
+        with open(path, "wb") as f:
+            w = RunWriter(f, node, "swing", [{"device": device, "dtype": dtype, "channels": stream["channels"], "rate_hz": rate,
+                                              "scale": scale, "unit": unit}], None, int(t0 * 1e9),
+                          extra={"simulated": True, "part": 0, "resumed": 0})
+            for s in range(int(seconds) + 1):
+                w.time_pair(local(float(s)), int((t0 + s) * 1e9), s)
+            per_block = max(int(rate * 0.1), 1)
+            for b0 in range(0, len(raw), per_block):
+                w.samples(0, local(b0 / rate), raw[b0:b0 + per_block])
+            w.close(local(seconds), dropped_samples=0)
+    command_t = np.arange(0, seconds, 0.02)
+    lines = ["t_us,commanded_deg,pulse_us"] + [f"{int(ts * 1e6)},{amplitude_deg * np.sin(2 * np.pi * frequency_hz * ts):.3f},"
+                                               f"{1500 + 10.0 * amplitude_deg * np.sin(2 * np.pi * frequency_hz * ts):.0f}" for ts in command_t]
+    (folder / "servo_swing.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if video:
+        from .camera import _cv2, make_tag
+
+        cv2 = _cv2()
+        (folder / "video").mkdir(exist_ok=True)
+        fps, size = 30.0, 64
+        tag = np.where(make_tag(0, size) > 127, 215, 35).astype(np.uint8)
+        writer = cv2.VideoWriter(str(folder / "video" / "cam_0.avi"), cv2.VideoWriter_fourcc(*"MJPG"), fps, (640, 360), False)
+        rows = ["frame,utc_ns"]
+        for k in range(int(seconds * fps)):
+            ts = k / fps
+            theta = np.radians(expected(np.array([ts]), radius_m, swing_deg, frequency_hz, plane, phase)["angle_deg"][0])
+            cx = truth["pivot_px"][0] + truth["radius_px"] * np.sin(theta)
+            cy = truth["pivot_px"][1] + truth["radius_px"] * np.cos(theta)
+            frame = np.full((360, 640), 110, np.uint8)
+            x0, y0 = int(round(cx - size / 2)), int(round(cy - size / 2))
+            frame[y0:y0 + size, x0:x0 + size] = tag
+            cv2.putText(frame, "SIMULATED", (10, 348), cv2.FONT_HERSHEY_SIMPLEX, 0.6, 255, 2)
+            writer.write(frame)
+            rows.append(f"{k},{int((t0 + ts + camera_late_s) * 1e9)}")
+        writer.release()
+        (folder / "video" / "cam_0_frames.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
     (folder / "practice_truth.json").write_text(json.dumps(truth, indent=1), encoding="utf-8")
     return truth

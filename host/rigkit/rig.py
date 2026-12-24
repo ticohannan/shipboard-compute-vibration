@@ -42,7 +42,8 @@ def _sim_devices(cfg: dict, lib: Library, node: str) -> dict:
             continue
         part, stream = lib.part(dev["part"]), stream_of(cfg, lib, d)
         bus = cfg["buses"].get(dev.get("bus") or "", {})
-        out[d] = {"kind": part["kind"], "rate_hz": stream["rate_hz"], "channels": stream["channels"],
+        out[d] = {"kind": part["kind"], "part": dev["part"], "pins": dev.get("pins", {}), "settings": dev.get("settings", {}),
+                  "rate_hz": stream["rate_hz"], "channels": stream["channels"],
                   "bus_type": bus.get("type"), "port": bus.get("port"), "address": dev.get("address"),
                   "rom_id": dev.get("rom_id")}
     return out
@@ -211,6 +212,39 @@ class Rig:
             except BusError:
                 out[node] = None
         return out
+
+    # ---- LEDs on output pins: sync flashes and lights ---------------------------------------------
+    def outputs(self):
+        """The LEDs in the configuration: device, node, pin, role (sync or light) and, from the nodes that
+        answer, the level each is at and how often it has flashed in this run."""
+        import pandas as pd
+
+        rows = []
+        for d, dev in self.cfg["devices"].items():
+            if self.lib.part(dev["part"])["kind"] != "output":
+                continue
+            row = {"device": d, "node": self.node_of(d), "pin": dev.get("pins", {}).get("out"),
+                   "role": dev.get("settings", {}).get("role", "sync")}
+            try:
+                state = self.bus.request_json(self.addresses[row["node"]], Msg.OUTPUT, {"device": d}, retries=0)
+                row.update(level=state["level"], flashes=state["flashes"])
+            except (BusError, NodeError, KeyError) as exc:
+                row.update(level=None, flashes=None, problem=str(exc))
+            rows.append(row)
+        return pd.DataFrame(rows)
+
+    def output(self, device_id: str, on: bool | None = None, level: int | None = None, flash_ms: float | None = None) -> dict:
+        """Switch a light (``on=True``, or ``level`` 0 to 255 on a pin that can dim) or flash a sync LED now
+        (``flash_ms``). Works in every state. During a run the node writes the instant into its run file, which
+        is what ties the cameras' clocks to the logger's (``synccheck.led_alignment``)."""
+        args = {"device": device_id}
+        if flash_ms is not None:
+            args["flash_ms"] = flash_ms
+        elif level is not None:
+            args["level"] = int(level)
+        elif on is not None:
+            args["on"] = int(bool(on))
+        return self.bus.request_json(self.addresses[self.node_of(device_id)], Msg.OUTPUT, args)
 
     def arm(self, run_id: str, start_in_s: float = 5.0, clock=time.time_ns, resume: bool = True) -> int:
         """Start a run on every node at one agreed time. With ``resume`` (the default) a node that loses

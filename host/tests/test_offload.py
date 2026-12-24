@@ -21,7 +21,7 @@ def recorded(cfg, lib, tmp_path):
     return rig, sess
 
 
-def test_offload_from_bus_verifies_copies_and_is_repeatable(recorded, tmp_path):
+def test_offload_from_bus_verifies_copies_and_is_repeatable(recorded, tmp_path, monkeypatch):
     rig, sess = recorded
     rig.stop()
     table = offload.from_bus(rig, sess.folder, second_copy=tmp_path / "backup")
@@ -41,9 +41,30 @@ def test_offload_from_bus_verifies_copies_and_is_repeatable(recorded, tmp_path):
     copy.write_bytes(blob)
     checked = offload.verify(sess.folder)
     assert list(checked[~checked.ok].state) == ["CONTENT DIFFERS"]
+    # Before anything is erased a person certifies copies on two disks. Here both folders are on one
+    # disk, which is refused; then the backup folder is made to count as a second disk.
+    assert offload.certify(sess.folder, "Tester")["certified"] is False
+    assert all(r["why_not"] for r in offload.erase_verified(rig, sess.folder, confirm="ERASE"))
+    real = offload.disk_id
+    monkeypatch.setattr(offload, "disk_id", lambda p: "second#2" if "backup" in str(p) or "usb" in str(p) else real(p))
+    refused = offload.certify(sess.folder, "Tester")
+    assert refused["certified"] is False and [r["name"] for r in refused["short"]] == [entry["name"]]      # the rotten copy
+    assert any("not certified" in r["why_not"] for r in offload.erase_verified(rig, sess.folder))
+    copy.write_bytes((tmp_path / "backup" / sess.folder.name / "cards" / "teensy_a" / entry["name"]).read_bytes())    # mend it
+    with pytest.raises(ValueError):
+        offload.certify(sess.folder, " ")
+    done = offload.certify(sess.folder, "Tester", note="laptop and external drive")
+    assert done["certified"] and done["who"] == "Tester" and len(done["disks"]) == 2 and done["files"] == 3
+    assert json.loads((sess.folder / "offload.json").read_text())["certified"]["statement"].startswith("Tester confirms")
+    third = offload.copy_to(sess.folder, tmp_path / "usb")
+    assert third.fetched.all() and (third.copies == 3).all() and offload.copy_to(sess.folder, tmp_path / "usb").fetched.sum() == 0
     plan = offload.erase_verified(rig, sess.folder, min_copies=2)
-    assert not any(r["deleted"] for r in plan)
-    assert {r["node"]: r["would_delete"] for r in plan} == {"pi": True, "teensy_a": False, "teensy_b": True}
+    assert not any(r["deleted"] for r in plan) and all(r["would_delete"] for r in plan)
+    copy.write_bytes(b"rotten" + copy.read_bytes()[6:])        # the laptop's copy of one file rots after certification
+    plan = {r["node"]: r for r in offload.erase_verified(rig, sess.folder, min_copies=2)}
+    assert plan["teensy_a"]["sound_copies"] == 2 and plan["teensy_a"]["disks"] == 1      # backup and usb count as one disk here
+    assert "1 disk" in plan["teensy_a"]["why_not"] and not plan["teensy_a"]["would_delete"]
+    assert plan["pi"]["would_delete"] and plan["teensy_b"]["would_delete"]
     done = offload.erase_verified(rig, sess.folder, min_copies=2, confirm="ERASE")
     assert [r["node"] for r in done if r["deleted"]] == ["pi", "teensy_b"]
     assert [f["name"] for f in rig.list_files("teensy_a") if f["name"].startswith("run_")] == [entry["name"]]

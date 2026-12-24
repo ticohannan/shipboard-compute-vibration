@@ -61,7 +61,7 @@ Who talks to whom:
 host/
   rigkit/                 reusable package
     library/boards/*.json   Teensy 4.1, Raspberry Pi 5, generic PC
-    library/parts/*.json    IIS3DWB, LSM6DSV16X, ADXL375, ICS-43434, DS18B20, CR4110, GPS, USB camera
+    library/parts/*.json    IIS3DWB, LSM6DSV16X, ADXL375, ICS-43434, DS18B20, CR4110, GPS, USB camera, LED
     library.py              loads board and part definitions (a project can add folders)
     config.py               load, save, hash, validate, edit, diff, wiring list
     diagram.py              overview drawing, pin maps, wiring table
@@ -115,12 +115,13 @@ host/
     compose.py              video with the sensor traces under the camera picture
     catalogue.py            all sessions in one table
     caltrack.py             resting readings before and after, stored calibration values over time
+    swingarm.py             a sensor on a swinging arm: what it should read, what it read, what the camera saw
   laptop/
     orchestration.ipynb     the notebook
     configs/bench_example.json
   pi/                       service entry point, systemd unit, setup notes
   testpc/                   agent entry point, setup notes
-  tests/                    unit and integration tests (159 tests)
+  tests/                    unit and integration tests (166 tests)
 firmware/teensy/rig_node/   logger firmware, version 1
     rk_core.h               checksums, SHA-256, COBS frames, JSON reader (no hardware calls)
     rk_node.h, rk_node.cpp  the node: messages, time marks, configuration, captures, run files (no hardware calls)
@@ -128,6 +129,7 @@ firmware/teensy/rig_node/   logger firmware, version 1
     rig_board.cpp           Teensy 4.1 board layer: RS485, microSD, sensor drivers, sampling interrupt
     rig_node.ino            description and wiring only (kept empty of code)
     host_test/emulator.cpp  the same node code with a pretend board, for the tests
+firmware/teensy/servo_swing/  swings an arm on a servo as a sine, for the swing-arm checks (section 14)
 ```
 
 ## 5. Configuration file
@@ -229,6 +231,7 @@ COBS( dst | src | seq | type | payload 0..1024 bytes | CRC16 low | CRC16 high ) 
 | 0x20 | ARM | Run id, start time in UTC, `resume` (1 by default) | |
 | 0x21 | STOP | Stop time in UTC, or now | |
 | 0x22 | PREVIEW | `on`: 1 or 0 | |
+| 0x23 | OUTPUT | Device, and `on` (1 or 0), `level` (0 to 255) or `flash_ms` | The LED's role, level, flashes in this run, and the node time |
 | 0x30 | SELFTEST | Test name: `i2c_scan`, `spi_whoami`, `onewire_scan`, `sd_speed`, `bus_speed` | Result |
 | 0x31 | CAPTURE | Device, duration | Name and size of the capture file |
 | 0x32 | PEEK | Device | Mean, RMS, minimum and maximum of the latest block |
@@ -242,6 +245,7 @@ COBS( dst | src | seq | type | payload 0..1024 bytes | CRC16 low | CRC16 high ) 
 
 - ARM puts a node in state `armed`; it switches to `running` when its own clock reaches the start time, which it places with its time marks. With no time marks it starts at once and reports `start_unsynced`.
 - With `resume` a node writes a small marker file (`run.state`: run id, restart count) when it is armed and deletes it on STOP. A node that finds the marker when it starts was cut off while recording: it goes on with the same run in the next free part file, reports `resumes` in STATUS and writes an event block saying so. After 50 restarts (*assumed*) it stops trying. Section 11 has what is lost.
+- OUTPUT drives an LED on a pin (a device of part `led`; at most four per node) and works in every state. Role `light` is switched or dimmed. Role `sync` is flashed: the node reads its clock, switches the pin, and during a run writes an event block with that instant, the LED's name and the flash's number. During a run a sync LED also flashes by itself every `flash_period_s` (default 10 s, *assumed*), with up to 0.1 s added to each period so that the flashes do not keep step with a camera's frames, and starting part of a period in, at a place that differs between nodes. A light changed during a run is written into the run file too.
 - FILE_INFO gives no CRC-32 for files over 8 MB (summing them on the node would take too long); frames and run-file blocks carry their own checks.
 - The self-test `bus_speed` runs each stream alone for half a second and reports the samples per second that arrive.
 - CAPTURE, SELFTEST and FILE_DELETE are refused with `busy` during a run.
@@ -683,15 +687,19 @@ To decide: camera model and interface, which computer records them, lighting ins
 
 ### 13.3 Whether the data can be trusted
 
-**Offload.** `offload.from_bus` (small files, the Pi, short runs) and `offload.from_card` (a card in a reader, or any folder) copy files into `<session>/cards/<logger>/`, optionally to a second place as well, read every copy back and compare its SHA-256 with what was read from the source, and check each run file block by block: header and payload check sums, block numbering, end block. The result goes into `<session>/offload.json`. `verify` reads all listed copies again at any later time; `missing` lists what is on the loggers and not yet safely in the folder; `erase_verified` deletes from a logger only files of which enough sound copies exist at that moment, and only with `confirm="ERASE"`. A copy can be faithful and the file still damaged at its source: the table says which.
+**Offload.** `offload.from_bus` (small files, the Pi, short runs) and `offload.from_card` (a card in a reader, or any folder) copy files into `<session>/cards/<logger>/`, optionally to a second place as well, read every copy back and compare its SHA-256 with what was read from the source, and check each run file block by block: header and payload check sums, block numbering, end block. The result goes into `<session>/offload.json`. `copy_to` adds a checked copy in a further place afterwards: the external drive, or a folder that a cloud service keeps in step (the copy is checked where it lands on the laptop; what the service does with it is not seen). `verify` reads all listed copies again at any later time; `missing` lists what is on the loggers and not yet safely in the folder. A copy can be faithful and the file still damaged at its source: the table says which.
 
-**Quality check.** `quality.check(folder)` gives a verdict (pass, pass with warnings, fail) and its reasons. Per sensor: share of the session covered; gaps from block numbering, the loggers' lost-sample flags and time jumps, with the time lost; the rate the sensor ran at against its nominal rate; samples at the end of the range; stretches where a channel does not change; isolated spikes (one sample far out between two at the usual level, so that a real shock is not counted); for accelerometers whether the mean comes to 1 g. Per logger: files whole or cut short, and the scatter of its time marks about the clock fit. Also camera frame gaps, the test PC's job outcomes and the session's error marks. The block and clock checks cover the whole record; the sample checks look at stretches spread over it unless `thorough=True`. All limits are *assumed* starting values (`quality.LIMITS`). `save()` writes `quality.json` and `quality.html`.
+**Two disks, and a name.** Before anything is erased a person certifies the copies: `offload.certify(folder, who)` reads every copy again and records the name and time only if every file has sound copies on at least two disks (the laptop and an external drive). Disks are told apart by volume, so two partitions of one drive look like two disks and a synced folder looks like the disk it is kept on: that the places are separate is what the name stands for. `erase_verified` deletes from a logger only files that have two sound copies on two disks at that moment and were certified since they were copied, and only with `confirm="ERASE"`; otherwise it lists what it would delete and why not.
 
-**Sync check.** `synccheck.tap_alignment`: knocks on the structure as each accelerometer and IMU timed them, with each sensor's and each logger's offset from the others. `synccheck.flash_alignment`: the same for a lamp coming on in view of the cameras. The offsets hold, besides clock error, the knock's travel through the structure, each sensor's own delay and one sample of the slowest sensor; camera times are arrival times at the computer. There is not yet an event that loggers and cameras both record (section 18).
+**Quality check.** `quality.check(folder)` gives a verdict (pass, pass with warnings, fail) and its reasons. Per sensor: share of the session covered; gaps from block numbering, the loggers' lost-sample flags and time jumps, with the time lost; the rate the sensor ran at against its nominal rate; samples at the end of the range; stretches where a channel does not change; isolated spikes (one sample far out between two at the usual level, so that a real shock is not counted); for accelerometers whether the mean comes to 1 g. Per logger: files whole or cut short, and the scatter of its time marks about the clock fit. Also camera frame gaps, the test PC's job outcomes and the session's error marks. The block and clock checks cover the whole record; the sample checks look at stretches spread over it unless `thorough=True`. The limits are this project's own starting values (`quality.LIMITS`, *assumed*); there are no requirements from outside. They are set per call or as `experiment.quality_limits` in the configuration. `save()` writes `quality.json` and `quality.html`.
+
+**Sync check.** `synccheck.tap_alignment`: knocks on the structure as each accelerometer and IMU timed them, with each sensor's and each logger's offset from the others. `synccheck.flash_alignment`: the same for a lamp coming on in view of the cameras. The offsets hold, besides clock error, the knock's travel through the structure, each sensor's own delay and one sample of the slowest sensor; camera times are arrival times at the computer.
+
+**Loggers and cameras on one event.** Each logger flashes a sync LED in view of the cameras and writes the instant into its run file (OUTPUT, section 7.2; wiring in `docs/bringup/leds-sync-and-light.md`). `synccheck.led_alignment` reads the recording around every flash, finds each LED's place in each camera's picture (the cell that brightens briefly and once at every flash, measured against the picture as a whole so that a change of the room's light does not count, and not a cell that something moves through), and gives per camera and LED the mean time from the logger's instant to the first lit frame, and that less half a frame as the camera's delay on the logger's clock. One flash resolves one frame; the mean sharpens with the number of flashes. The difference of two loggers' delays through one camera is the difference of their clocks, a second measurement beside the taps. A third comes from the swing arm (section 14): the phase of the same swing as the camera and as the inertial sensor saw it.
 
 ### 13.4 When things go wrong during a run
 
-**Alarms.** A mark records that something happened; an alarm says what is wrong now and stays at the top of the page, with a sound for errors, until it is over. Rules (`alarms.DEFAULT_RULES`, or `experiment.alarms` in the configuration) name an event kind, which sensors or loggers they apply to, a test (above, below, at the end of the range, not changing, equals), how long the condition must last before the alarm is raised and how long it must be gone before it is cleared. The defaults cover clipping, a stuck sensor, temperature, card space at the present write rate, a silent or faulted logger, a silent test PC and GPU temperature; their limits are *assumed*. Rules can be changed during a run. The range test needs the sensor's full scale, which is taken from the configuration (accelerometer range setting; microphones in fractions of full scale; IMU raw counts).
+**Alarms.** A mark records that something happened; an alarm says what is wrong now and stays at the top of the page, with a sound for errors, until it is over. Rules (`alarms.DEFAULT_RULES`, or `experiment.alarms` in the configuration) name an event kind, which sensors or loggers they apply to, a test (above, below, at the end of the range, not changing, equals), how long the condition must last before the alarm is raised and how long it must be gone before it is cleared. The defaults cover clipping, a stuck sensor, temperature, card space at the present write rate, a silent or faulted logger, a silent test PC and GPU temperature; their limits are *assumed* and the project's own to set. Rules can be changed during a run. The range test needs the sensor's full scale, which is taken from the configuration (accelerometer range setting; microphones in fractions of full scale; IMU raw counts).
 
 **One-tap buttons.** The page's events panel shows a button per entry of `experiment.operator_buttons`. A tap makes a mark with its time and, when a conditions log is attached, an operation there; typed notes go the same way.
 
@@ -730,6 +738,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 - **Accelerometer, six positions.** Each axis up, then down, gravity as reference: offset = (up + down) / 2, sensitivity = (up − down) / 2, as planned in `docs/bringup/iis3dwb-teensy41.md`. The result also reports the largest reading on the two axes that should read their offset, which shows a tilted fixture.
 - **Tilt.** Roll and pitch from the static accelerometer reading against reference angles; the table gives the error at each angle.
 - **Microphone.** Two captures, quiet and loudest expected. Digital gain brings the loud peak to 12 dB below full scale; the event threshold sits 10 dB above the quiet floor (both margins *assumed*). The ICS-43434 has fixed sensitivity, so gain here is a digital factor applied by the logger. A clipped loud capture is reported, because gain cannot fix it.
+- **Swing arm.** Without a shaker, an arm on a servo swings a sensor as a sine at a measured distance r from the shaft (`firmware/teensy/servo_swing`, `docs/bringup/servo-swing-arm.md`). The readings then follow from geometry: rotation rate A·2πf, r·A·(2πf)² along the direction of swing and r·(A·2πf)²/2 along the arm at twice the frequency, with gravity's share added when the shaft is horizontal. A servo does not follow its command exactly, so the reference is the inertial sensor's own gyroscope: `swingarm.check_imu` takes the real swing from the rotation rate and sets the accelerometer's readings beside what that swing and r give; `check_accelerometer` does the same for a sensor without a gyroscope, against the swing found elsewhere. A camera looking along the shaft at a tag on the arm measures the swing a third time (`tag_swing`: pivot, radius in pixels, amplitude), which checks the tag tracking against a known motion, and the phase of the swing as camera and sensor saw it gives the camera's delay to a small share of a frame (`camera_offset_ms`). This is a check of scale, sign, axes and timing at a few hertz and a fraction of a g; it says nothing about the sensors at the frequencies of machinery vibration, for which gravity (six positions) and the sensors' data sheets remain the references.
 - **Current transducer.** First the divider check from the configured resistors (pin voltage at full scale below 3.3 V, or the cell stops). Then readings at several known loads against a reference meter and a least-squares line; gain, offset and worst error go into the configuration with the date.
 
 ## 15. Run sequence
@@ -776,6 +785,9 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Alarms, one-tap buttons, display restart, practice faults, stop with a silent logger | Version 1 | 5 tests with the simulated rig and a local page | Limits not yet set for the rig |
 | Analysis: levels, errors against level, transmissibility, environment, motion, sync check | Version 1 | 9 tests against a made-up session with known content | No real session yet |
 | Run series, composited video, calibration tracking | Version 1 | 3 tests with the simulated rig and synthetic video | No |
+| LED outputs (sync flash, lights) and LED alignment of cameras | Version 1, in firmware and Python node | 3 tests: the same output checks on the firmware's node code and on the Python node; LEDs found in synthetic video beside a moving tag and a change of light | No |
+| Copies on two disks certified by a person before erase | Version 1 | Within the offload tests, with a pretend second disk | No |
+| Swing arm: servo sketch, kinematics, checks of sensor and camera | Version 1 | 4 tests against hand calculation and a made-up swing; the sketch is compiled by CI | No |
 | Live collector, dashboard page, replay, marks | Version 1 | 21 tests: simulated nodes, the firmware's node code during a run, a silent test PC, recorded files | No |
 | Camera feed and recording with read-time stamps | Version 1 | Synthetic frames | No |
 | Reduced live signal and preview (section 13.1) | Version 1, in firmware and Python node | 12 tests on both | No |
@@ -804,9 +816,10 @@ The checks for the first runs on hardware, stage by stage, are in [../bringup/or
 17. Frames: which exterior corner of the case is the origin, and which sensor is at the platform's reference point?
 18. Heading: will a log or an instrument file be available after a trial? Until then it is typed into the condition log.
 19. Attitude for gravity removal: the IMUs give rates and accelerations; is a fused roll and pitch wanted in the firmware, or computed afterwards?
-20. Sync check between cameras and loggers: there is no event yet that both record. Should a logger flash an LED in view of a camera at an instant it writes into its run file?
-21. Limits: who sets the alarm limits (temperatures, card space, GPU) and the quality limits for this rig, and are any of them requirements from outside?
-22. Offload: how many copies, on which disks, before a card is erased? `erase_verified` asks for two by default.
-23. Test profile: to which standard would a shaker test be run (margin, duration scaling, axes)? `environment` leaves these as parameters.
+20. Sync LEDs: which pin on each logger, which LED, and where in each camera's view? The example assumes pin 2 on Teensy A and pin 4 on Teensy B.
+21. Lights in the case: which light, at what current and from which supply? That decides the driver; the example assumes two switched outputs on Teensy B, pins 2 and 3.
+22. A third copy in a folder that a cloud service keeps in step: is the uplink at the place of the trial fast enough for the data rates of section 9.1, or only for the small files?
+23. Swing arm: servo model (180° or 270° travel), arm length to the sensor, shaft vertical or horizontal, and which sensors ride on it together.
+24. Vibration at machinery frequencies: with no shaker, what is the reference for the sensors' scale above a few hertz beyond their data sheets?
 
 Prepared with assistance from AI.

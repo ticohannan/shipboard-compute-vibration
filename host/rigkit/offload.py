@@ -11,8 +11,15 @@ folder). Both end the same way:
 * the result is entered in ``<session>/offload.json``: name, size, SHA-256, where each copy is, and
   what the block check found.
 
-``verify`` reads every listed copy again at any later time. ``erase_verified`` deletes from a logger
-only the files of which enough sound copies exist, and only when told to in so many words.
+``verify`` reads every listed copy again at any later time. ``copy_to`` adds a further checked copy in
+another place afterwards: an external drive, or a folder that a cloud service keeps in step.
+
+Before anything is erased a person certifies the copies (``certify``): every file must have sound
+copies on at least two disks, and the person's name goes on record with the time. The software tells
+disks apart by volume; two volumes on one physical disk look like two disks to it, and a network or
+cloud folder looks like whatever disk it is kept on locally. Whether the places are really separate is
+what the person's name stands for. ``erase_verified`` deletes from a logger only files covered by a
+certification that is still true when it runs, and only when told to in so many words.
 """
 
 from __future__ import annotations
@@ -44,6 +51,17 @@ def sha256_file(path, progress=None) -> str:
             done += len(block)
             if progress:
                 progress(done)
+
+
+def disk_id(path) -> str:
+    """Which disk (volume) a path is on: the drive letter or mount with the volume's number. Two paths with
+    the same id are on the same volume. For a path that does not exist yet, its nearest existing parent."""
+    import os
+
+    p = Path(path).resolve()
+    while not p.exists() and p.parent != p:
+        p = p.parent
+    return f"{p.drive or p.anchor}#{os.stat(p).st_dev}"
 
 
 def check_run_file(path) -> dict:
@@ -125,7 +143,7 @@ def _finish(folder: Path, node: str, name: str, source_sha: str, size: int, via:
     read_back = {str(p): sha256_file(p) for p in copies}
     entry = {"node": node, "name": name, "size": size, "sha256": source_sha, "via": via,
              "copied_utc": time.time(), "copies": [str(p) for p in copies],
-             "copies_ok": [read_back[str(p)] == source_sha for p in copies]}
+             "copies_ok": [read_back[str(p)] == source_sha for p in copies], "disks": [disk_id(p) for p in copies]}
     if name.endswith(".rkr"):
         entry["run_file"] = check_run_file(first)
     return _enter(folder, manifest, entry)
@@ -213,6 +231,9 @@ def _table(frame):
     out = frame[[c for c in ("node", "name", "size", "via", "fetched") if c in frame]].copy()
     if "copies_ok" in frame:
         out["copies"] = [len(c) if isinstance(c, list) else 0 for c in frame["copies_ok"]]
+        if "disks" in frame:
+            out["disks"] = [len({d for d, ok in zip(ds, oks) if ok}) if isinstance(ds, list) else 0
+                            for ds, oks in zip(frame["disks"], frame["copies_ok"])]
         out["copies_ok"] = [bool(c) and all(c) if isinstance(c, list) else False for c in frame["copies_ok"]]
     if "run_file" in frame:
         checks = [c if isinstance(c, dict) else {} for c in frame["run_file"]]
@@ -251,6 +272,78 @@ def verify(folder, progress=None):
     return pd.DataFrame(rows, columns=["node", "name", "copy", "size", "state", "ok"])
 
 
+def copy_to(folder, place, progress=None):
+    """Add a checked copy of every offloaded file in another place: ``<place>/<session>/cards/<logger>/``.
+
+    For the external drive plugged in afterwards, or a folder that a cloud service keeps in step (the
+    copy is checked where it lands on this computer; what the service then does with it is not seen from
+    here). Files that already have a sound copy there are left alone. Returns the offload table.
+    """
+    import pandas as pd
+
+    folder = Path(folder)
+    manifest, rows = _load(folder), []
+    for entry in manifest["files"]:
+        dest = Path(place) / folder.name / "cards" / entry["node"] / entry["name"]
+        known = [k for k, p in enumerate(entry["copies"]) if Path(p) == dest]
+        if known and entry["copies_ok"][known[0]] and dest.exists() and dest.stat().st_size == entry["size"]:
+            rows.append({**entry, "fetched": False})
+            continue
+        source = next((Path(p) for p, ok in zip(entry["copies"], entry["copies_ok"]) if ok and Path(p).exists()), None)
+        if source is None:
+            rows.append({**entry, "fetched": False})
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+        ok = sha256_file(dest) == entry["sha256"]
+        for k in sorted(known, reverse=True):
+            for key in ("copies", "copies_ok", "disks"):
+                if key in entry:
+                    del entry[key][k]
+        entry.setdefault("disks", [disk_id(p) for p in entry["copies"]])
+        entry["copies"].append(str(dest))
+        entry["copies_ok"].append(ok)
+        entry["disks"].append(disk_id(dest))
+        if progress:
+            progress(entry["node"], entry["name"], "ok" if ok else "CONTENT DIFFERS")
+        rows.append({**entry, "fetched": True})
+    _save(folder, manifest)
+    return _table(pd.DataFrame(rows))
+
+
+def certify(folder, who: str, min_disks: int = 2, note: str = "") -> dict:
+    """A person puts their name to the copies: every offloaded file has sound copies on at least
+    ``min_disks`` disks, read again now.
+
+    Returns ``{"certified": True, ...}`` and writes the certification into ``offload.json``, or
+    ``{"certified": False, "short": [...]}`` naming the files that fall short, and writes nothing. The
+    disks are told apart by volume (see the module text): the name on record is what says they are
+    separate drives.
+    """
+    if not str(who).strip():
+        raise ValueError("certify needs the name of the person who checked the copies")
+    folder = Path(folder)
+    manifest = _load(folder)
+    checked = verify(folder)
+    good = {(r.node, r.name, r.copy) for r in checked.itertuples() if r.ok}
+    short, disks = [], set()
+    for entry in manifest["files"]:
+        on = {disk_id(p) for p in entry["copies"] if (entry["node"], entry["name"], str(p)) in good}
+        disks |= on
+        if len(on) < min_disks:
+            short.append({"node": entry["node"], "name": entry["name"], "sound_copies": sum((entry["node"], entry["name"], str(p)) in good
+                                                                                           for p in entry["copies"]), "disks": len(on)})
+    if short or not manifest["files"]:
+        return {"certified": False, "short": short, "why": "nothing offloaded yet" if not manifest["files"] else
+                f"{len(short)} files have sound copies on fewer than {min_disks} disks"}
+    manifest["certified"] = {"who": str(who).strip(), "utc": time.time(), "min_disks": min_disks, "disks": sorted(disks),
+                             "files": len(manifest["files"]), "note": note,
+                             "statement": f"{str(who).strip()} confirms that every file listed here has sound copies on "
+                                          f"{min_disks} or more separate disks"}
+    _save(folder, manifest)
+    return {"certified": True, **manifest["certified"]}
+
+
 def missing(rig, folder, pattern: str = "run_") -> list[dict]:
     """Files on the loggers that are not yet safely in the session folder (not entered, another size, or a
     copy that failed its check)."""
@@ -266,18 +359,27 @@ def missing(rig, folder, pattern: str = "run_") -> list[dict]:
     return out
 
 
-def erase_verified(rig, folder, min_copies: int = 2, confirm: str = "", pattern: str = "run_") -> list[dict]:
-    """Delete from the loggers the files of which at least ``min_copies`` sound copies exist *now*.
+def erase_verified(rig, folder, min_copies: int = 2, confirm: str = "", pattern: str = "run_",
+                   require_certified: bool = True) -> list[dict]:
+    """Delete from the loggers the files of which at least ``min_copies`` sound copies exist *now*, on as
+    many separate disks, and which a person has certified (``certify``) since they were copied.
 
     Every copy is read again first. Nothing is deleted unless ``confirm="ERASE"``; without it the call
-    returns what it would delete. Files of a run that is still recording are left alone by the node.
+    returns what it would delete and why not. Files of a run that is still recording are left alone by the node.
     """
     from .protocol import Msg
 
     folder = Path(folder)
     checked = verify(folder)
     good = checked[checked.ok].groupby(["node", "name"]).size() if len(checked) else {}
-    sizes = {(f["node"], f["name"]): f["size"] for f in _load(folder)["files"]}
+    manifest = _load(folder)
+    sizes = {(f["node"], f["name"]): f["size"] for f in manifest["files"]}
+    certified_utc = (manifest.get("certified") or {}).get("utc", 0.0)
+    ok_paths = {(r.node, r.name): set() for r in checked.itertuples()}
+    for r in checked.itertuples():
+        if r.ok:
+            ok_paths[(r.node, r.name)].add(disk_id(r.copy))
+    copied = {(f["node"], f["name"]): f["copied_utc"] for f in manifest["files"]}
     out = []
     for node in rig.remote_nodes():
         for info in rig.list_files(node):
@@ -285,8 +387,15 @@ def erase_verified(rig, folder, min_copies: int = 2, confirm: str = "", pattern:
             if not info["name"].startswith(pattern):
                 continue
             copies = int(good.get(key, 0)) if len(checked) else 0
-            row = {"node": node, "name": info["name"], "size": info["size"], "sound_copies": copies, "deleted": False}
-            if copies >= min_copies and sizes.get(key) == info["size"]:
+            row = {"node": node, "name": info["name"], "size": info["size"], "sound_copies": copies,
+                   "disks": len(ok_paths.get(key, ())), "deleted": False}
+            why = ("not offloaded" if key not in sizes else "size on the logger differs from the copy" if sizes[key] != info["size"]
+                   else f"{copies} sound copies, {min_copies} needed" if copies < min_copies
+                   else f"copies on {row['disks']} disk, {min_copies} needed" if row["disks"] < min_copies
+                   else "not certified since it was copied (offload.certify)" if require_certified and certified_utc < copied.get(key, 0)
+                   else "")
+            row["why_not"] = why
+            if not why:
                 row["would_delete"] = True
                 if confirm == "ERASE":
                     rig.bus.request(rig.addresses[node], Msg.FILE_DELETE, info["name"].encode("utf-8"))
