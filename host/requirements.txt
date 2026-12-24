@@ -9,4 +9,4 @@ notebook
 pyserial        # serial ports: RS485 adapter, Teensy USB
 opencv-python   # 4.7 or later: cameras and AprilTags
 # Only for the swing-arm checks (rigkit.swingarm, notebook section 8.5); everything else runs without it.
-servoshaker @ git+https://github.com/ticohannan/open-servo-shaker@f14eaeaec6451aeea36f31ba5c51a3667a85ad77
+servoshaker @ git+https://github.com/ticohannan/open-servo-shaker@1432e2bdc0ba798a8c1d4fc681f785f244fed806

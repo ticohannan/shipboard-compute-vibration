@@ -47,7 +47,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install packages
-        run: pip install numpy scipy pandas matplotlib ipywidgets pyserial opencv-python-headless pytest git+https://github.com/ticohannan/open-servo-shaker@f14eaeaec6451aeea36f31ba5c51a3667a85ad77
+        run: pip install numpy scipy pandas matplotlib ipywidgets pyserial opencv-python-headless pytest git+https://github.com/ticohannan/open-servo-shaker@1432e2bdc0ba798a8c1d4fc681f785f244fed806
       - name: Unit tests
         run: python -m pytest host/tests -q
 

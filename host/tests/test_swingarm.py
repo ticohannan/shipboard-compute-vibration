@@ -97,6 +97,32 @@ def test_swing_from_the_tag_turning_agrees_with_the_arc(swing):
         swingarm.tag_turn_swing(ds.tags().drop(columns=["turn_deg"]), 1.0)
 
 
+def test_arm_track_against_the_command_and_after_a_move(swing):
+    ds, truth = swing
+    arm = swingarm.tag_track(ds.tags(), radius_m=truth["radius_m"])
+    assert len(arm) > 300 and arm.attrs["frame_s"] == pytest.approx(1 / 30.0, rel=0.01) and not arm.attrs["straightened"]
+    assert arm.attrs["pivot_px"] == pytest.approx(truth["pivot_px"], abs=4.0)
+    assert arm.angle_deg.max() - arm.angle_deg.min() == pytest.approx(2 * truth["swing_deg"], rel=0.02)
+    assert arm.twist_deg.std() < 0.6 and np.abs(arm.off_arc_mm).max() < 0.5          # a stiff arm: one angle, on its arc
+    told = swingarm.against_command(arm, ds.folder / "servo_swing.csv")
+    assert told["gain"] == pytest.approx(truth["swing_deg"] / truth["commanded_deg"], abs=0.01)    # the arm reaches 90 % of the command
+    assert told["error_rms_deg"] < 0.2 and abs(told["shift_s"]) < 0.2 and list(told["table"].columns) == ["t_s", "commanded_deg", "arm_deg", "error_deg"]
+    t, deg = swingarm.read_command(ds.folder / "servo_swing.csv")
+    assert deg.max() == pytest.approx(truth["commanded_deg"], rel=0.01) and t[0] == 0.0
+    assert len(swingarm.moves(arm)) == 0                                             # a swing has no rests in it
+    # the controller's own log, and a record of moves
+    from servoshaker import practice as arm_practice
+
+    made = arm_practice.make_swing(seconds=4.0)
+    t, deg = swingarm.read_command(made["log"])
+    assert len(t) > 100 and np.abs(deg).max() == pytest.approx(made["truth"]["commanded_deg"], rel=0.02)
+    stepped = arm_practice.make_moves()
+    import pandas as pd
+
+    table = swingarm.moves(pd.DataFrame({"t_s": stepped["t"], "angle_deg": stepped["angle_deg"]}))
+    assert list(table.move_deg.round(0)) == [30.0, -50.0, 30.0] and (table.overshoot_percent > 1.0).all()
+
+
 def test_a_wide_lens_bends_the_arc_and_its_calibration_straightens_it(tmp_path):
     pytest.importorskip("cv2")
     from servoshaker import checks

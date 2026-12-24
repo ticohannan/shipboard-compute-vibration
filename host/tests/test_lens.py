@@ -26,17 +26,94 @@ def test_board_for_printing():
     assert lenscal.board_size_mm(board) == (232.0, 152.0)                       # fits US Letter and A4, landscape
     assert np.allclose(lenscal.tag_corners_mm(board, 107), [[40, 40, 0], [72, 40, 0], [72, 72, 0], [40, 72, 0]])
     assert lenscal.tag_corners_mm(board, 99) is None and lenscal.tag_corners_mm(board, 124) is None
-    svg = lenscal.board_svg(board)
-    assert svg.startswith("<svg") and "width='279.4mm'" in svg and "this bar: 100 mm" in svg and "http" not in svg.split(">", 1)[1]
-    assert svg.count("fill='#000000'") == 24 + 2                                # 24 tags, the bar and its caption
-    with pytest.raises(ValueError):
-        lenscal.board_svg(lenscal.make_board(cols=9))
     picture = lenscal.board_image(board, px_per_mm=4)
     found = lenscal.find_board(picture, board)
     assert sorted(found["tags"]) == list(range(100, 124))
     # the corners are found where the board has them: 4 px per mm, 8 mm of margin
     assert np.abs(found["image_px"] - (found["object_mm"][:, :2] + 8.0) * 4.0).max() < 1.0
     assert lenscal.find_board(np.full((200, 300), 128, np.uint8), board) is None
+
+
+def pdf_page(data: bytes) -> tuple[float, float]:
+    """Width and height of a PDF's (first) page in points, from its MediaBox."""
+    import re
+
+    box = re.search(rb"/MediaBox\s*\[\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\]", data)
+    return float(box[3]) - float(box[1]), float(box[4]) - float(box[2])
+
+
+def inside_margins(sheet):
+    """Smallest distance from anything drawn on a sheet to the paper's four edges, in mm (texts by their start and baseline)."""
+    rects, texts = lenscal._shapes(sheet)
+    w, h = sheet["page_mm"]
+    left = min([r[0] for r in rects] + [t["x"] for t in texts])
+    right = w - max(r[0] + r[2] for r in rects)
+    top = min(r[1] for r in rects)
+    bottom = h - max([r[1] + r[3] for r in rects] + [t["y"] for t in texts])
+    return min(left, right, top, bottom)
+
+
+def test_sheets_to_print_keep_their_margins_and_their_scale(tmp_path):
+    board = lenscal.make_board()
+    sheet = lenscal.board_sheet(board)                                          # US Letter, 0.75 in margins, turned to fit
+    assert sheet["page_mm"] == (279.4, 215.9) and sheet["margin_mm"] == pytest.approx(19.05) and len(sheet["tags"]) == 24
+    assert inside_margins(sheet) >= 19.05 - 1e-6
+    assert [(b["length_mm"], b["label"]) for b in sheet["bars"]] == [(100.0, "100 mm"), (101.6, "4 in")]
+    assert "Print at 100 %" in sheet["texts"][0]["text"]
+    for paper, page in (("a4", (297.0, 210.0)), ("legal", (355.6, 215.9)), ("A3", (420.0, 297.0)), ((250, 300), (300.0, 250.0))):
+        other = lenscal.board_sheet(board, paper)
+        assert other["page_mm"] == page and inside_margins(other) >= 19.05 - 1e-6
+    wider = lenscal.board_sheet(lenscal.make_board(cols=5, rows=3), margin_in=1.5)
+    assert wider["margin_mm"] == pytest.approx(38.1) and inside_margins(wider) >= 38.1 - 1e-6
+    with pytest.raises(ValueError, match="0.75 in"):
+        lenscal.board_sheet(board, margin_in=0.5)
+    with pytest.raises(ValueError, match="does not fit a5"):
+        lenscal.board_sheet(board, "a5")
+    with pytest.raises(ValueError, match="does not fit"):
+        lenscal.board_sheet(board, landscape=False)                             # upright Letter is too narrow for it
+    with pytest.raises(ValueError, match="not known"):
+        lenscal.board_sheet(board, "foolscap")
+    # the PDF's page is the paper, in points; the drawing is the same sheet
+    lenscal.board_pdf(board, tmp_path / "board.pdf")
+    lenscal.board_pdf(board, tmp_path / "board_a4.pdf", paper="a4")
+    data = (tmp_path / "board.pdf").read_bytes()
+    assert data.startswith(b"%PDF") and pdf_page(data) == pytest.approx((792.0, 612.0))               # 11 x 8.5 in
+    assert pdf_page((tmp_path / "board_a4.pdf").read_bytes()) == pytest.approx((297 / 25.4 * 72, 210 / 25.4 * 72), abs=0.01)
+    svg = lenscal.board_svg(board)
+    assert svg.startswith("<svg") and "width='279.4mm'" in svg and "100 mm" in svg and "4 in" in svg and "http" not in svg.split(">", 1)[1]
+    # as a printer would put it on paper: every tag is found where the sheet says, and the bar is 100 mm long
+    dpi = 150.0
+    picture = lenscal.sheet_image(sheet, dpi)
+    assert picture.shape == (round(215.9 / 25.4 * dpi), round(279.4 / 25.4 * dpi))
+    found = lenscal.find_board(picture, board)
+    assert sorted(found["tags"]) == list(range(100, 124))
+    first = sheet["tags"][0]
+    expected = (found["object_mm"][:, :2] + [first["x"], first["y"]]) * dpi / 25.4
+    assert np.abs(found["image_px"] - expected).max() < 1.5
+    bar = sheet["bars"][0]
+    row = picture[int(round((bar["y"] + 0.25) * dpi / 25.4)), :int((bar["x"] + 101.0) * dpi / 25.4)]     # the first bar alone, without its label
+    dark = np.nonzero(row < 128)[0]
+    assert (dark[-1] - dark[0] + 1) * 25.4 / dpi == pytest.approx(100.0, abs=0.4)
+
+
+def test_loose_tags_to_cut_out(tmp_path):
+    sheets = lenscal.tag_sheets(range(50), 20.0, labels={3: "gpu_end"})
+    assert len(sheets) == 2 and [len(s["tags"]) for s in sheets] == [42, 8] and sheets[0]["page_mm"] == (215.9, 279.4)
+    assert all(inside_margins(s) >= 19.05 - 1e-6 for s in sheets) and all(len(s["bars"]) == 2 for s in sheets)
+    assert any(t["text"].endswith("gpu_end") for t in sheets[0]["texts"]) and "Page 2." in sheets[1]["texts"][-1]["text"]
+    tags = sheets[0]["tags"]
+    assert tags[1]["x"] - tags[0]["x"] == pytest.approx(26.0) and all(t["size_mm"] == 20.0 for t in tags)      # 6 mm of white between
+    found = {t["id"]: t for t in camera.detect_tags(lenscal.sheet_image(sheets[0], 150.0))}
+    assert sorted(found) == list(range(42))
+    assert found[7]["side_px"] == pytest.approx(20.0 * 150 / 25.4, abs=1.5)                # printed at its stated size
+    lenscal.tags_pdf(tmp_path / "tags.pdf", [0, 1, 2], 30.0, paper="a4", margin_in=1.0)
+    assert pdf_page((tmp_path / "tags.pdf").read_bytes()) == pytest.approx((210 / 25.4 * 72, 297 / 25.4 * 72), abs=0.01)
+    narrow = lenscal.tag_sheets([5], 25.0, paper="a5", margin_in=1.0)                       # the bars need the page turned
+    assert narrow[0]["page_mm"] == (210.0, 148.0) and inside_margins(narrow[0]) >= 25.4 - 1e-6
+    with pytest.raises(ValueError):
+        lenscal.tag_sheets([], 20.0)
+    with pytest.raises(ValueError, match="does not fit"):
+        lenscal.tag_sheets([1], 200.0)
 
 
 def test_calibration_recovers_a_known_wide_lens(made):

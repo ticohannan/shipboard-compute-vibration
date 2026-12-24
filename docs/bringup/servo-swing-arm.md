@@ -45,6 +45,16 @@ swingarm.tag_turn_swing(ds.tags(), frequency_hz=1.0)
 
 reads the same swing from how far the tag itself turns in the picture. It needs no pivot, so it is the one to use for a short arc, and it should agree with `tag_swing` where both work.
 
+**The arm frame by frame.** The same tag gives the arm's angle in every frame, for looking into what the servo and the arm really do:
+
+```
+arm = swingarm.tag_track(ds.tags(), radius_m=0.10)      # angle about the pivot, the tag's own turning, their twist, distance off the arc
+swingarm.against_command(arm, "controller.log")         # how much of the command the arm reaches, and how far it strays from its shape
+swingarm.moves(arm)                                     # overshoot and settling after every move between two rests
+```
+
+These hand the session's tags to `servoshaker.track`; what each column shows is in that project's `docs/guide.md`, section 4. `against_command` takes the controller's serial log as text or as a file.
+
 **A camera on the arm alone, for looking into the servo.** A tag on the arm filmed along the shaft shows what the arm really does, with no logger and no session. Record with `camera.CameraFeed(index, record_to="arm", settings=...)`, then:
 
 ```

@@ -10,6 +10,9 @@ them over, and returns the results as tables.
                                radial="x", tangential="y", axial="z")
     seen = swingarm.tag_swing(ds.tags(), frequency_hz=1.0)                # the same swing, from a tag on the arm
     swingarm.tag_turn_swing(ds.tags(), frequency_hz=1.0)                 # and from the tag's own turning, for a short arc
+    arm = swingarm.tag_track(ds.tags(), radius_m=0.10)                   # the arm's angle in every frame, two ways
+    swingarm.against_command(arm, "controller.log")                      # against what the controller commanded
+    swingarm.moves(arm)                                                  # how it arrived after each move
     swingarm.camera_offset_ms(ds, "imu_0", 1.0, radius_m=0.10)           # camera against logger, from the two phases
 
 What the checks can and cannot show, the formulas and the servo's limits: that project's docs/guide.md.
@@ -21,6 +24,7 @@ import numpy as np
 
 try:
     from servoshaker import checks as _checks
+    from servoshaker import track as _track
 except ImportError as error:        # an optional part of rigkit: only the swing-arm checks need it
     raise ImportError("rigkit.swingarm needs the package servoshaker: pip install "
                       "git+https://github.com/ticohannan/open-servo-shaker (host/requirements.txt has the pinned line)") from error
@@ -115,6 +119,77 @@ def tag_turn_swing(tags, frequency_hz: float, tag=None, camera: str | None = Non
     out = _checks.angle_swing(t_s - origin, -track["turn_deg"].to_numpy(dtype=float), frequency_hz, fixed)
     out.update({"tag": track.attrs["tag"], "origin_s": origin, "straightened": track.attrs["straightened"]})
     return out
+
+
+def tag_track(tags, tag=None, camera: str | None = None, radius_m: float | None = None, pivot_px=None):
+    """The arm's angle in every frame, from the tag on it (``servoshaker.track.arm_track``), as a table:
+    ``t_s``, ``frame``, ``angle_deg`` (about the pivot), ``turn_deg`` (the tag's own turning, in the same
+    sense), ``twist_deg``, ``off_arc_px`` (and ``off_arc_mm`` with ``radius_m``), ``out_of_plane_mm``
+    (where the camera has a lens calibration and the tag's printed size is known) and ``rate_dps``.
+    ``attrs``: ``pivot_px``, ``radius_px``, ``frame_s``, ``tag``, ``straightened``. A short arc needs
+    ``pivot_px``. What each column shows: that project's docs/guide.md, section 4."""
+    import pandas as pd
+
+    from .camera import one_tag
+
+    seen = one_tag(tags, tag, camera)
+    if len(seen) < 16:
+        raise ValueError("fewer than 16 frames with the tag in them")
+    arm = _track.arm_track(seen["t_s"].to_numpy(dtype=float), seen["x_px"].to_numpy(dtype=float), seen["y_px"].to_numpy(dtype=float),
+                           turn_deg=-seen["turn_deg"].to_numpy(dtype=float) if "turn_deg" in seen else None, pivot_px=pivot_px,
+                           radius_m=radius_m, z_mm=seen["z_mm"].to_numpy(dtype=float) if "z_mm" in seen else None)
+    out = pd.DataFrame({"t_s": arm["t"], "frame": seen["frame"].to_numpy(),
+                        **{k: v for k, v in arm.items() if k not in ("t", "pivot_px", "radius_px", "frame_s")}})
+    out.attrs.update({"pivot_px": arm["pivot_px"], "radius_px": arm["radius_px"], "frame_s": arm["frame_s"], **seen.attrs})
+    return out
+
+
+def read_command(source, swing: int = 0):
+    """The commanded angle against the controller's own time, as (t_s, command_deg): from the
+    controller's serial log (text, or a file of it; ``swing`` picks one of several), or from a table or
+    file with the columns ``t_us`` and ``commanded_deg``."""
+    from pathlib import Path
+
+    if hasattr(source, "columns"):
+        t = source["t_s"] if "t_s" in source.columns else (source["t_us"] - source["t_us"].iloc[0]) / 1e6
+        return np.asarray(t, dtype=float), np.asarray(source["commanded_deg" if "commanded_deg" in source.columns else "cmd_deg"], dtype=float)
+    text = Path(source).read_text(encoding="utf-8") if isinstance(source, Path) or "\n" not in str(source) else str(source)
+    if text.lstrip().startswith("t_us"):
+        import io
+
+        import pandas as pd
+
+        return read_command(pd.read_csv(io.StringIO(text)))
+    from servoshaker import log
+
+    swings = log.parse(text)["swings"]
+    if not swings:
+        raise ValueError("no swing in that log")
+    return np.asarray(swings[swing]["t_s"], dtype=float), np.asarray(swings[swing]["cmd_deg"], dtype=float)
+
+
+def against_command(arm, command, angle: str = "angle_deg", swing: int = 0, max_shift_s: float = 5.0) -> dict:
+    """What the arm did (``tag_track``) against what was commanded (``read_command`` says what ``command``
+    may be): ``servoshaker.track.against_command``. Returns ``gain``, ``shift_s`` (which holds the two
+    clocks' difference as well as the servo's lag), ``error_rms_deg``, ``error_max_deg`` and ``table``
+    (time, command, arm and error)."""
+    import pandas as pd
+
+    t_command, command_deg = read_command(command, swing)
+    got = _track.against_command(arm["t_s"].to_numpy(dtype=float), arm[angle].to_numpy(dtype=float), t_command, command_deg, max_shift_s)
+    table = pd.DataFrame({"t_s": got.pop("t"), "commanded_deg": got.pop("command_deg"), "arm_deg": got.pop("arm_deg"),
+                          "error_deg": got.pop("error_deg")})
+    return {**got, "table": table}
+
+
+def moves(arm, angle: str = "angle_deg", **options):
+    """Every move of the arm between two rests (``servoshaker.track.moves``), as a table: where from and to,
+    the time from 10 % to 90 % of the way, peak rate, overshoot and settling time. Times are no finer than
+    the camera's frames (``frame_s``)."""
+    import pandas as pd
+
+    rows = _track.moves(arm["t_s"].to_numpy(dtype=float), arm[angle].to_numpy(dtype=float), **options)
+    return pd.DataFrame(rows, columns=["t", "from_deg", "to_deg", "move_deg", "rise_s", "peak_dps", "overshoot_percent", "settle_s", "frame_s"])
 
 
 def camera_offset_ms(ds, device: str, frequency_hz: float, radius_m: float, tags=None, axial: str = "z", start=None,

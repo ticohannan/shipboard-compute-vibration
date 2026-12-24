@@ -6,7 +6,8 @@ pixels is not the same distance everywhere. Calibrating the lens once per camera
 focus ring is touched) lets tag positions be worked out in millimetres wherever the tag is.
 
     board = lenscal.make_board()                              # 6 x 4 tags of 32 mm
-    Path("board.svg").write_text(lenscal.board_svg(board))    # print at 100 %, measure the bar, glue it flat
+    lenscal.board_pdf(board, "lens_board.pdf")                # US Letter, 0.75 in margins; print at 100 %, check the bars
+    lenscal.tags_pdf("tags.pdf", ids=range(12), tag_mm=20)    # loose tags to cut out, with the same bars
     board = lenscal.make_board(tag_mm=31.8, gap_mm=7.95)      # the sizes as measured on the print
     views = lenscal.views_from_video("cam_0_board.avi", board)   # the board shown to the camera from all sides
     lens = lenscal.calibrate(views, (1280, 720))
@@ -83,31 +84,249 @@ def board_image(board: dict, px_per_mm: float = 8.0, margin_mm: float | None = N
     return img
 
 
-def board_svg(board: dict, page_mm: tuple[float, float] = (279.4, 215.9)) -> str:
-    """The board as a drawing in true size for printing (default page: US Letter, landscape), with a
-    100 mm bar to check the print's scale. Print at 100 % ("actual size"), not "fit to page"."""
+# ---- sheets to print: the board, and loose tags ------------------------------------------------------------
+
+PAPERS = {"letter": (215.9, 279.4), "legal": (215.9, 355.6), "tabloid": (279.4, 431.8),          # width, height in mm, upright
+          "a5": (148.0, 210.0), "a4": (210.0, 297.0), "a3": (297.0, 420.0)}
+MIN_MARGIN_IN = 0.75        # no sheet is laid out with less: printers do not print to the paper's edge
+_FOOT_GAP, _FOOT_ROW, _FOOT_TEXT = 5.0, 6.0, 3.0      # mm: space above the scale bars, height of a row of them, text height
+
+
+def _paper(paper) -> tuple[float, float]:
+    if isinstance(paper, str):
+        if paper.lower() not in PAPERS:
+            raise ValueError(f"paper '{paper}' is not known: use one of {', '.join(PAPERS)} or (width_mm, height_mm)")
+        return PAPERS[paper.lower()]
+    w, h = float(paper[0]), float(paper[1])
+    return (min(w, h), max(w, h))
+
+
+def _wrap(text: str, width_mm: float, size_mm: float) -> list[str]:
+    """The text in lines that fit the width (a letter is taken as 0.62 of the text's height wide, a little
+    more than this typeface's average, so a line stays inside the margin)."""
+    per_line = max(int(width_mm / (0.62 * size_mm)), 8)
+    lines, line = [], ""
+    for word in text.split():
+        if line and len(line) + 1 + len(word) > per_line:
+            lines.append(line)
+            line = word
+        else:
+            line = f"{line} {word}".strip()
+    return lines + [line]
+
+
+def _foot_height(beside: bool, lines: int) -> float:
+    return _FOOT_GAP + (1 if beside else 2) * _FOOT_ROW + lines * (_FOOT_TEXT + 1.5)
+
+
+def _page(content_w: float, content_h: float, paper, margin_in: float, landscape: bool | None, what: str, caption: str = "",
+          wide_first: bool | None = None):
+    """Page size (mm), margin (mm), whether the two scale bars sit side by side, and the caption in lines
+    that fit, for content of the given size with the bars and the caption under it."""
+    if margin_in < MIN_MARGIN_IN:
+        raise ValueError(f"a margin of {margin_in:g} in is under the {MIN_MARGIN_IN:g} in that every sheet keeps")
+    margin = margin_in * 25.4
+    short, long_ = _paper(paper)
+    wide_first = content_w >= content_h if wide_first is None else wide_first
+    tried = []
+    for wide in ([landscape] if landscape is not None else [wide_first, not wide_first]):
+        page = (long_, short) if wide else (short, long_)
+        room_w, room_h = page[0] - 2 * margin, page[1] - 2 * margin
+        beside = room_w >= 100.0 + 14.0 + 101.6 + 10.0                 # both bars with their labels in one row
+        lines = _wrap(caption, room_w, _FOOT_TEXT)
+        foot = _foot_height(beside, len(lines))
+        tried.append((room_w, room_h - foot))
+        if content_w <= room_w + 1e-6 and content_h + foot <= room_h + 1e-6 and room_w >= 101.6 + 1.5 + 0.62 * _FOOT_TEXT * 4:       # the 4 in bar and its label
+            return page, margin, beside, lines
+    best = max(tried, key=lambda r: min(r[0] / content_w, r[1] / content_h))
+    raise ValueError(f"{what} of {content_w:.0f} x {content_h:.0f} mm does not fit {paper} paper with {margin_in:g} in margins: "
+                     f"there is room for {best[0]:.0f} x {best[1]:.0f} mm above the scale bars. Use smaller or fewer tags, or larger paper")
+
+
+def _foot(sheet: dict, top: float, lines: list[str]) -> None:
+    """The scale bars (100 mm and 4 in) and the caption's lines, from ``top`` down, inside the margins."""
+    x0 = sheet["margin_mm"]
+    rows = [[(100.0, "100 mm"), (101.6, "4 in")]] if sheet["bars_beside"] else [[(100.0, "100 mm")], [(101.6, "4 in")]]
+    y = top + _FOOT_GAP
+    for row in rows:
+        x = x0
+        for length, label in row:
+            sheet["bars"].append({"x": x, "y": y + 2.0, "length_mm": length, "label": label})
+            x += length + 14.0
+        y += _FOOT_ROW
+    for line in lines:
+        sheet["texts"].append({"x": x0, "y": y + _FOOT_TEXT, "size_mm": _FOOT_TEXT, "text": line})
+        y += _FOOT_TEXT + 1.5
+
+
+def board_sheet(board: dict, paper="letter", margin_in: float = MIN_MARGIN_IN, landscape: bool | None = None) -> dict:
+    """The page that carries the board: where every tag, both scale bars and the text go, in millimetres
+    from the page's top left corner. ``paper``: a name from ``PAPERS`` (default US Letter) or
+    (width_mm, height_mm). ``margin_in``: clear margin on every side, 0.75 in or more. ``landscape``:
+    None picks the way round that fits. The board sits centred in the space above the bars."""
     w_mm, h_mm = board_size_mm(board)
-    if w_mm + 20 > page_mm[0] or h_mm + 40 > page_mm[1]:
-        raise ValueError(f"a board of {w_mm:.0f} x {h_mm:.0f} mm does not fit a page of {page_mm[0]:.0f} x {page_mm[1]:.0f} mm")
-    x_off, y_off = (page_mm[0] - w_mm) / 2, (page_mm[1] - h_mm - 20) / 2
-    parts = [f"<svg xmlns='http://www.w3.org/2000/svg' width='{page_mm[0]}mm' height='{page_mm[1]}mm' "
-             f"viewBox='0 0 {page_mm[0]} {page_mm[1]}'><rect width='100%' height='100%' fill='#ffffff'/>"]
-    for k in range(board["cols"] * board["rows"]):
-        tag_id = board["first_id"] + k
-        corner = tag_corners_mm(board, tag_id)[0]
-        cells = _cells(board, tag_id)
-        cell = board["tag_mm"] / cells.shape[0]
-        x0, y0 = x_off + corner[0], y_off + corner[1]
-        parts.append(f"<rect x='{x0:.3f}' y='{y0:.3f}' width='{board['tag_mm']:.3f}' height='{board['tag_mm']:.3f}' fill='#000000'/>")
-        for r, c in zip(*np.nonzero(cells)):
-            parts.append(f"<rect x='{x0 + c * cell:.3f}' y='{y0 + r * cell:.3f}' width='{cell:.3f}' height='{cell:.3f}' fill='#ffffff'/>")
-    bar_y = y_off + h_mm + 10
-    parts.append(f"<rect x='{x_off:.3f}' y='{bar_y:.3f}' width='100' height='1.5' fill='#000000'/>")
     last = board["first_id"] + board["cols"] * board["rows"] - 1
-    parts.append(f"<text x='{x_off + 104:.3f}' y='{bar_y + 2:.3f}' font-family='sans-serif' font-size='3.2' fill='#000000'>"
-                 f"this bar: 100 mm when printed at 100 %. Tags {board['first_id']} to {last} ({board['family']}), "
-                 f"{board['tag_mm']:g} mm, {board['gap_mm']:g} mm apart.</text>")
+    caption = (f"Print at 100 % (actual size, no scaling) and check both bars with a ruler. Tags {board['first_id']} to {last} "
+               f"({board['family']}), {board['tag_mm']:g} mm, {board['gap_mm']:g} mm apart.")
+    page, margin, beside, lines = _page(w_mm, h_mm, paper, margin_in, landscape, "a board", caption)
+    foot = _foot_height(beside, len(lines))
+    x_off = (page[0] - w_mm) / 2
+    y_off = margin + (page[1] - 2 * margin - foot - h_mm) / 2
+    sheet = {"page_mm": page, "margin_mm": margin, "bars_beside": beside, "family": board["family"], "tags": [], "bars": [],
+             "texts": [], "guides": [], "title": "Lens calibration board"}
+    for k in range(board["cols"] * board["rows"]):
+        corner = tag_corners_mm(board, board["first_id"] + k)[0]
+        sheet["tags"].append({"id": board["first_id"] + k, "x": x_off + corner[0], "y": y_off + corner[1], "size_mm": board["tag_mm"]})
+    _foot(sheet, y_off + h_mm, lines)
+    return sheet
+
+
+def tag_sheets(ids, tag_mm: float, gap_mm: float | None = None, paper="letter", margin_in: float = MIN_MARGIN_IN,
+               landscape: bool | None = None, family: str = "tag36h11", labels: dict | None = None) -> list[dict]:
+    """Pages of loose tags to cut out and stick on things (the case, a part, an arm): each tag of
+    ``tag_mm`` with white around it, its number and size printed under it, and a thin grey frame to cut
+    along. ``gap_mm`` between tags defaults to a quarter of a tag, 6 mm at least. ``labels`` maps a tag's
+    number to a word printed beside its number. As many pages as the tags need; every page has the scale
+    bars. The size to enter in the configuration is the printed black square's side, measured."""
+    ids = [int(i) for i in ids]
+    if not ids:
+        raise ValueError("no tags asked for")
+    gap = float(gap_mm) if gap_mm is not None else max(tag_mm / 4.0, 6.0)
+    text_mm = 2.6
+    pitch_x, pitch_y = tag_mm + gap, tag_mm + gap + text_mm + 1.5           # a tag's cell: white all round, its label under it
+    caption = f"Print at 100 % (actual size, no scaling) and check both bars with a ruler. {family}, {tag_mm:g} mm. Page 00."
+    page, margin, beside, lines = _page(pitch_x, pitch_y, paper, margin_in, landscape, "a tag", caption, wide_first=False)
+    foot = _foot_height(beside, len(lines))
+    cols = int((page[0] - 2 * margin + 1e-6) // pitch_x)
+    rows = int((page[1] - 2 * margin - foot + 1e-6) // pitch_y)
+    sheets = []
+    for start in range(0, len(ids), cols * rows):
+        part = ids[start:start + cols * rows]
+        sheet = {"page_mm": page, "margin_mm": margin, "bars_beside": beside, "family": family, "tags": [], "bars": [], "texts": [],
+                 "guides": [], "title": "AprilTags"}
+        for k, tag_id in enumerate(part):
+            cell_x, cell_y = margin + (k % cols) * pitch_x, margin + (k // cols) * pitch_y
+            x, y = cell_x + gap / 2, cell_y + gap / 2
+            sheet["tags"].append({"id": tag_id, "x": x, "y": y, "size_mm": float(tag_mm)})
+            word = (labels or {}).get(tag_id, (labels or {}).get(str(tag_id), ""))
+            text = f"{tag_id}  {tag_mm:g} mm" + (f"  {word}" if word else "")
+            size = min(text_mm, (pitch_x - 1.0) / (0.62 * len(text)))       # shrunk to stay inside the tag's own cell
+            if size < 1.6:
+                size, text = 1.6, text[:int((pitch_x - 1.0) / (0.62 * 1.6))]
+            sheet["texts"].append({"x": cell_x + 0.5, "y": y + tag_mm + gap / 2 + text_mm - 0.4, "size_mm": size, "text": text})
+            sheet["guides"].append({"x": cell_x, "y": cell_y, "w": pitch_x, "h": pitch_y})
+        used = margin + ((len(part) - 1) // cols + 1) * pitch_y
+        number = f" Page {len(sheets) + 1}." if len(ids) > cols * rows else ""
+        _foot(sheet, used, _wrap(caption.replace(" Page 00.", number), page[0] - 2 * margin, _FOOT_TEXT))
+        sheets.append(sheet)
+    return sheets
+
+
+def _runs(cells: np.ndarray):
+    """The white cells of a tag as (row, first column, count) stretches, so that a row's neighbours are one piece."""
+    for r, row in enumerate(cells):
+        c = 0
+        while c < len(row):
+            if row[c]:
+                start = c
+                while c < len(row) and row[c]:
+                    c += 1
+                yield r, start, c - start
+            else:
+                c += 1
+
+
+def _shapes(sheet: dict):
+    """Everything on a sheet as filled rectangles (x, y, w, h, colour) and texts, in millimetres."""
+    rects = []
+    for g in sheet["guides"]:
+        line = 0.15
+        rects += [(g["x"], g["y"], g["w"], line, "#bbbbbb"), (g["x"], g["y"] + g["h"] - line, g["w"], line, "#bbbbbb"),
+                  (g["x"], g["y"], line, g["h"], "#bbbbbb"), (g["x"] + g["w"] - line, g["y"], line, g["h"], "#bbbbbb")]
+    for tag in sheet["tags"]:
+        cells = _cells({"family": sheet["family"]}, tag["id"])
+        cell = tag["size_mm"] / cells.shape[0]
+        rects.append((tag["x"], tag["y"], tag["size_mm"], tag["size_mm"], "#000000"))
+        for r, c, n in _runs(cells):                    # a hair's overlap downwards, so that no dark line shows between rows
+            rects.append((tag["x"] + c * cell, tag["y"] + r * cell, n * cell, cell + (0.02 if r + 1 < cells.shape[0] and cells[r + 1, c:c + n].any() else 0.0), "#ffffff"))
+    texts = list(sheet["texts"])
+    for bar in sheet["bars"]:
+        rects += [(bar["x"], bar["y"], bar["length_mm"], 0.5, "#000000"), (bar["x"], bar["y"] - 1.5, 0.3, 3.5, "#000000"),
+                  (bar["x"] + bar["length_mm"] - 0.3, bar["y"] - 1.5, 0.3, 3.5, "#000000")]
+        texts.append({"x": bar["x"] + bar["length_mm"] + 1.5, "y": bar["y"] + 1.3, "size_mm": _FOOT_TEXT, "text": bar["label"]})
+    return rects, texts
+
+
+def sheet_svg(sheet: dict) -> str:
+    """A sheet as a drawing in true size."""
+    w, h = sheet["page_mm"]
+    rects, texts = _shapes(sheet)
+    parts = [f"<svg xmlns='http://www.w3.org/2000/svg' width='{w:g}mm' height='{h:g}mm' viewBox='0 0 {w:g} {h:g}'>"
+             f"<rect width='100%' height='100%' fill='#ffffff'/>"]
+    parts += [f"<rect x='{x:.3f}' y='{y:.3f}' width='{rw:.3f}' height='{rh:.3f}' fill='{colour}'/>" for x, y, rw, rh, colour in rects]
+    parts += [f"<text x='{t['x']:.3f}' y='{t['y']:.3f}' font-family='sans-serif' font-size='{t['size_mm']:g}' fill='#000000'>{t['text']}</text>"
+              for t in texts]
     return "".join(parts) + "</svg>"
+
+
+def _figure(sheet: dict):
+    from matplotlib.figure import Figure
+    from matplotlib.patches import Rectangle
+
+    w, h = sheet["page_mm"]
+    fig = Figure(figsize=(w / 25.4, h / 25.4), facecolor="white")
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(0, w)
+    ax.set_ylim(h, 0)
+    ax.axis("off")
+    rects, texts = _shapes(sheet)
+    for x, y, rw, rh, colour in rects:
+        ax.add_patch(Rectangle((x, y), rw, rh, facecolor=colour, edgecolor="none", linewidth=0, antialiased=False))
+    for t in texts:
+        ax.text(t["x"], t["y"], t["text"], fontsize=t["size_mm"] * 72 / 25.4, color="black", va="baseline", ha="left")
+    return fig
+
+
+def sheet_pdf(sheets, path) -> None:
+    """Write one sheet, or a list of them, as a PDF whose pages are the paper's size: printed at 100 % the
+    tags have their stated sizes."""
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    sheets = [sheets] if isinstance(sheets, dict) else list(sheets)
+    with PdfPages(str(path), metadata={"Title": sheets[0]["title"], "Creator": "rigkit.lenscal", "Producer": "", "CreationDate": None}) as pdf:
+        for sheet in sheets:
+            pdf.savefig(_figure(sheet))
+
+
+def sheet_image(sheet: dict, dpi: float = 150.0) -> np.ndarray:
+    """A sheet as a grey picture at ``dpi`` dots per inch: what a printer would put on the paper."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    fig = _figure(sheet)
+    fig.set_dpi(dpi)
+    canvas = FigureCanvasAgg(fig)
+    canvas.draw()
+    return np.asarray(canvas.buffer_rgba())[:, :, :3].mean(axis=2).astype(np.uint8)
+
+
+def board_pdf(board: dict, path, paper="letter", margin_in: float = MIN_MARGIN_IN, landscape: bool | None = None) -> dict:
+    """Write the board as a PDF to print at 100 % (default: US Letter, 0.75 in margins) and return its sheet.
+    The page has two bars, 100 mm and 4 in, to check with a ruler that nothing was scaled."""
+    sheet = board_sheet(board, paper, margin_in, landscape)
+    sheet_pdf(sheet, path)
+    return sheet
+
+
+def board_svg(board: dict, paper="letter", margin_in: float = MIN_MARGIN_IN, landscape: bool | None = None) -> str:
+    """The board as a drawing in true size, laid out as ``board_pdf`` does it."""
+    return sheet_svg(board_sheet(board, paper, margin_in, landscape))
+
+
+def tags_pdf(path, ids, tag_mm: float, **options) -> list[dict]:
+    """Write loose tags to cut out as a PDF to print at 100 % (``tag_sheets`` for the options) and return its sheets."""
+    sheets = tag_sheets(ids, tag_mm, **options)
+    sheet_pdf(sheets, path)
+    return sheets
 
 
 # ---- finding the board in pictures ----------------------------------------------------------------------

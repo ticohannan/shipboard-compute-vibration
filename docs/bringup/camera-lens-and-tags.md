@@ -15,15 +15,26 @@ With the lens calibrated, each tag's four corners give its place in front of the
 ```python
 from rigkit import lenscal
 board = lenscal.make_board()                                # 6 x 4 tags of 32 mm, 8 mm apart, numbered from 100
-Path("lens_board.svg").write_text(lenscal.board_svg(board))
+lenscal.board_pdf(board, "lens_board.pdf")                  # US Letter, 0.75 in margins
+lenscal.board_pdf(board, "lens_board_a4.pdf", paper="a4", margin_in=0.75)
 ```
 
-1. Print `lens_board.svg` at 100 % ("actual size", not "fit to page"). It fits US Letter and A4, landscape.
-2. Measure the bar under the tags: it should be 100 mm. Measure one tag and one gap with calipers and use those sizes: `board = lenscal.make_board(tag_mm=31.8, gap_mm=7.95)`. The calibration's scale is only as good as these two numbers.
+The page is the paper's own size, so that printing at 100 % gives the stated sizes. `paper` is `letter` (the default), `legal`, `tabloid`, `a5`, `a4`, `a3` or a (width, height) in millimetres; the page is turned to whichever way round the board fits. Nothing is drawn closer to the paper's edge than `margin_in`, which is 0.75 in unless more is asked for; less is refused, because printers do not print to the edge. A board that does not fit the paper inside those margins is refused with the room there is. `board_svg` gives the same sheet as a drawing.
+
+1. Print `lens_board.pdf` at 100 % ("actual size", not "fit to page" or "shrink oversized pages").
+2. Under the tags are two bars, 100 mm and 4 in long. Measure one with a ruler: if it is off, the printer scaled the page and the print is of no use. Then measure one tag and one gap with calipers and use those sizes: `board = lenscal.make_board(tag_mm=31.8, gap_mm=7.95)`. The calibration's scale is only as good as these two numbers.
 3. Glue the sheet flat on something stiff (glass, an aluminium plate, foam board). A sheet that curls gives a wrong lens.
 4. Matte paper, even light, no glare on the tags.
 
 The board's tags are numbered from 100 so that they are not taken for tags in the case; give the tags in the case numbers below 100.
+
+**Loose tags** for the case, a part or an arm come from the same generator, with the same margins, paper sizes and scale bars:
+
+```python
+lenscal.tags_pdf("tags.pdf", ids=range(12), tag_mm=20, labels={3: "gpu_end", 7: "case_floor"})
+```
+
+Each tag has white around it (6 mm between tags, or a quarter of a tag if that is more), its number and size printed under it, and a thin grey frame to cut along; more tags than fit one page go on further pages. Keep the white border when cutting: the detector needs it. The size to enter in the configuration is the black square's side as measured on the print.
 
 ## 3. Calibrating a camera
 
