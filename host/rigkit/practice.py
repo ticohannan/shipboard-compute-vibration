@@ -314,7 +314,7 @@ def make_session(folder, cfg: dict, seconds: float = 60.0, start_utc: float | No
 def make_swing(folder, cfg: dict, radius_m: float = 0.15, amplitude_deg: float = 30.0, frequency_hz: float = 1.0,
                seconds: float = 20.0, plane: str = "vertical", imu: str = "imu_0", acc: str = "acc_0", follow: float = 0.9,
                lag_s: float = 0.03, camera_late_s: float = 0.06, acc_scale: float = 1.0, video: bool = True,
-               start_utc: float | None = None, seed: int = 0, lib=None) -> dict:
+               start_utc: float | None = None, seed: int = 0, lib=None, lens: dict | None = None) -> dict:
     """A made-up swing-arm session (``rigkit.swingarm``): an inertial sensor and an accelerometer at
     ``radius_m`` on an arm that a servo swings, and a camera looking along the shaft at a tag on the arm.
 
@@ -322,6 +322,11 @@ def make_swing(folder, cfg: dict, radius_m: float = 0.15, amplitude_deg: float =
     servo does); the accelerometer reads ``acc_scale`` times the truth; the camera's times are
     ``camera_late_s`` late. Sensor axes: x outward along the arm, y in the direction of swing, z along
     the shaft. Also written: ``servo_swing.csv``, the command as the servo sketch prints it. Returns the truth.
+
+    The tag turns with the arm. With ``lens`` (a lens dict of 640 x 360, for example
+    ``lenscal.practice_lens((640, 360))``) the video is what a camera with that lens would record: the
+    arc is bent by the lens, and ``pivot_px`` and ``radius_px`` in the truth are those of the picture with
+    the distortion taken out.
     """
     import time
 
@@ -389,8 +394,21 @@ def make_swing(folder, cfg: dict, radius_m: float = 0.15, amplitude_deg: float =
             cx = truth["pivot_px"][0] + truth["radius_px"] * np.sin(theta)
             cy = truth["pivot_px"][1] + truth["radius_px"] * np.cos(theta)
             frame = np.full((360, 640), 110, np.uint8)
-            x0, y0 = int(round(cx - size / 2)), int(round(cy - size / 2))
-            frame[y0:y0 + size, x0:x0 + size] = tag
+            half = size / 2.0
+            turn = np.array([[np.cos(theta), np.sin(theta)], [-np.sin(theta), np.cos(theta)]])      # the tag turns with the arm
+            quad = np.array([cx, cy]) + np.array([[-half, -half], [half, -half], [half, half], [-half, half]]) @ turn.T
+            if lens is not None:        # where this lens puts those points
+                from . import lenscal
+
+                rays = np.column_stack([(quad[:, 0] - lens["cx"]) / lens["fx"], (quad[:, 1] - lens["cy"]) / lens["fy"], np.ones(4)])
+                quad = lenscal.project(lens, rays, np.zeros(3), np.zeros(3))
+            flat = np.array([[0, 0], [size, 0], [size, size], [0, size]], dtype=np.float32)
+            warp = cv2.getPerspectiveTransform(flat, quad.astype(np.float32))
+            drawn = cv2.warpPerspective(tag, warp, (640, 360), flags=cv2.INTER_LINEAR, borderValue=0)
+            cover = cv2.warpPerspective(np.full_like(tag, 255), warp, (640, 360), flags=cv2.INTER_LINEAR, borderValue=0)
+            pad = cv2.dilate(cover, np.ones((9, 9), np.uint8))                                       # a light border round the tag
+            frame[pad > 0] = 215
+            frame[cover > 127] = drawn[cover > 127]
             cv2.putText(frame, "SIMULATED", (10, 348), cv2.FONT_HERSHEY_SIMPLEX, 0.6, 255, 2)
             writer.write(frame)
             rows.append(f"{k},{int((t0 + ts + camera_late_s) * 1e9)}")

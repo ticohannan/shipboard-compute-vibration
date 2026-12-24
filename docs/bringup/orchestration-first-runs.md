@@ -82,6 +82,7 @@ Follow the part guides first, so each sensor is known to work with its bring-up 
 2. Dashboard with `cameras=True`: both pictures are live with the tags outlined, and moving a tagged part by hand moves its `tag` plot.
 3. `record_video=True` for five minutes: each `.avi` plays, and its frame list has one line per frame at the configured rate with no gaps longer than two frame periods.
 4. Flash a light seen by the camera and tap an accelerometer at the same instant: the offset between the frame time and the sensor time is the camera's delay; note it.
+5. Exposure held fixed, the lens of each camera calibrated from the printed board, tag sizes and reference tags entered: the checks of [camera-lens-and-tags.md](camera-lens-and-tags.md), among them a tag moved by a known 10 mm in the middle and in a corner of the picture.
 
 ## 6. Everything together
 

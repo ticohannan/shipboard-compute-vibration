@@ -85,3 +85,50 @@ def test_camera_sees_the_same_swing_and_its_delay(swing):
     assert offset["camera_swing_deg"] == pytest.approx(offset["sensor_swing_deg"], rel=0.02)
     with pytest.raises(ValueError):
         swingarm.tag_swing(ds.tags().head(5), 1.0)
+
+
+def test_swing_from_the_tag_turning_agrees_with_the_arc(swing):
+    ds, truth = swing
+    arc = swingarm.tag_swing(ds.tags(), 1.0)
+    turn = swingarm.tag_turn_swing(ds.tags(), 1.0, origin_s=arc["origin_s"])
+    assert not arc["straightened"] and turn["swing_deg"] == pytest.approx(truth["swing_deg"], rel=0.02)
+    assert turn["swing_deg"] == pytest.approx(arc["swing_deg"], rel=0.02) and abs(turn["phase_rad"] - arc["phase_rad"]) < 0.03
+    with pytest.raises(ValueError):
+        swingarm.tag_turn_swing(ds.tags().drop(columns=["turn_deg"]), 1.0)
+
+
+def test_a_wide_lens_bends_the_arc_and_its_calibration_straightens_it(tmp_path):
+    pytest.importorskip("cv2")
+    from servoshaker import checks
+
+    from rigkit import camera, config, lenscal
+
+    lens = lenscal.practice_lens((640, 360))
+    cfg = config.load(pytest.importorskip("conftest").EXAMPLE)
+    cfg["devices"]["cam_0"]["settings"].update({"width": 640, "height": 360, "tag_size_mm": 40.0})
+    truth = practice.make_swing(tmp_path / "bent", cfg, seconds=8.0, lens=lens)
+    bent = swingarm.tag_swing(Dataset(tmp_path / "bent").tags(), 1.0)
+    assert not bent["straightened"] and abs(bent["swing_deg"] / truth["swing_deg"] - 1.0) > 0.05         # 8 % too much, uncorrected
+    known = lenscal.to_config(cfg, "cam_0", {**lens, "rms_px": 0.3, "views": 14, "coverage": 0.9, "fov_deg": [124, 69]}, date="2027-01-01")
+    practice.make_swing(tmp_path / "straight", known, seconds=8.0, lens=lens)
+    ds = Dataset(tmp_path / "straight")
+    seen = swingarm.tag_swing(ds.tags(), 1.0, radius_m=truth["radius_m"])
+    assert seen["straightened"] and seen["swing_deg"] == pytest.approx(truth["swing_deg"], rel=0.01)
+    assert seen["pivot_px"] == pytest.approx(truth["pivot_px"], abs=3.0) and seen["radius_px"] == pytest.approx(truth["radius_px"], rel=0.01)
+    assert swingarm.tag_turn_swing(ds.tags(), 1.0)["swing_deg"] == pytest.approx(truth["swing_deg"], rel=0.02)
+    # the same recording on its own, with no session around it: plain columns for the arm's own checks
+    alone = camera.video_tags(ds.folder / "video" / "cam_0.avi", fps=30.0, lens=lens, tag_size_mm=40.0)
+    assert alone.t_s.iloc[-1] == pytest.approx(8.0, abs=0.1) and (alone.method == "pose").all()
+    track = camera.one_tag(alone)
+    assert track.attrs["straightened"] and {"t_s", "x_px", "y_px", "turn_deg", "z_mm"} <= set(track.columns)
+    assert np.abs(track.z_mm - track.z_mm.median()).max() < 4.0                      # the arm stays in its plane
+    assert checks.tag_swing(track.t_s, track.x_px, track.y_px, 1.0)["swing_deg"] == pytest.approx(truth["swing_deg"], rel=0.01)
+    assert checks.angle_swing(track.t_s, -track.turn_deg, 1.0)["swing_deg"] == pytest.approx(truth["swing_deg"], rel=0.02)
+    light = camera.video_brightness(ds.folder / "video" / "cam_0.avi", fps=30.0, box=(0, 300, 200, 360))
+    assert len(light) == alone.frame.max() + 1 and light.t_s.iloc[1] == pytest.approx(1 / 30.0) and 100 < light.brightness.mean() < 140
+    # a lens calibrated at another picture size is not used
+    other = lenscal.to_config(cfg, "cam_0", {**lenscal.practice_lens(), "rms_px": 0.3, "views": 14, "coverage": 0.9, "fov_deg": [124, 69]},
+                              date="2027-01-01")
+    raw = camera.detect_video(ds.folder / "video" / "cam_0.avi")
+    assert camera.tag_table(raw, other, "cam_0", frame_size=(640, 360)).attrs["lens"] is None
+    assert camera.tag_table(raw, known, "cam_0", frame_size=(640, 360)).attrs["lens"]["model"] == "fisheye"

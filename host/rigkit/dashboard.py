@@ -186,7 +186,7 @@ def camera_feeds(cfg: dict, lib, store=None, simulate: bool = False, record_fold
 
         feeds.append(camera.CameraFeed(camera.practice_frame if simulate else dev.get("index", 0), name=d,
                                        width=s.get("width"), height=s.get("height"), fps=s.get("fps", 30),
-                                       family=s.get("tag_family", "tag36h11"), on_tags=on_tags,
+                                       family=s.get("tag_family", "tag36h11"), on_tags=on_tags, settings=s,
                                        record_to=(Path(record_folder) / d) if record_folder else None))
     return feeds
 

@@ -80,7 +80,8 @@ host/
     signals.py              calibration and quick-look calculations
     serialcsv.py            reads the text the bring-up sketches print over USB
     onewire.py              DS18B20 through the Linux 1-Wire driver
-    camera.py               brightness, sharpness and AprilTag checks
+    camera.py               brightness, sharpness and AprilTag checks; camera settings; tag positions in millimetres
+    lenscal.py              lens calibration from a printed tag board; tag pose
     burstjob.py             one short compute job with a checkable answer (CPU, memory, GPU)
     burst.py                stream of such jobs as separate processes; results and summaries
     windiag.py              Windows hardware diagnostics: commands and parsers
@@ -121,7 +122,7 @@ host/
     configs/bench_example.json
   pi/                       service entry point, systemd unit, setup notes
   testpc/                   agent entry point, setup notes
-  tests/                    unit and integration tests (187 tests)
+  tests/                    unit and integration tests (199 tests)
 firmware/teensy/rig_node/   logger firmware, version 1
     rk_core.h               checksums, SHA-256, COBS frames, JSON reader (no hardware calls)
     rk_node.h, rk_node.cpp  the node: messages, time marks, configuration, captures, run files (no hardware calls)
@@ -614,9 +615,17 @@ Tested on Linux (`host/tests/test_heartbeat.py`); the system time since start-up
 
 Written and tested on synthetic frames: `camera.assess` grades one frame for brightness (mean level), glare (saturated share), darkness, contrast and sharpness, finds the tags, and reports missing tags and tags below a minimum size; `camera.track_displacement` follows tag centres over frames. The detector is OpenCV's ArUco module with the AprilTag 36h11 family (*assumed* family). All limits are *assumed* starting values to tune on the real case.
 
+**Lens.** `rigkit.lenscal` calibrates each camera's lens from a printed board of AprilTags (`board_svg` draws it in true size): views of the board from all sides give the focal length, the picture's centre and the distortion. Three models are fitted (equidistant fisheye, five-term pinhole, eight-term rational) and the simplest within 15 % (*assumed* margin) of the best error is kept. The result is stored under the camera's `calibration` in the configuration, belongs to one picture size and focus position, and is followed across sessions by `caltrack.history`. From pictures made with a known lens of about 120° the focal length is recovered within 1 % and the centre within 4 px (*simulated*).
+
+**Tag positions.** `camera.tag_table` (behind `Dataset.tags()`) works out each tag's movement in millimetres in one of two ways and says which in its `method` column. With a lens calibration and the tag's printed size, the tag's place in front of the camera follows from its four corners with the distortion taken out (`pose`): three directions, the distance being the least certain. Without, pixels are scaled by the tag's own size in the picture (`picture scale`): across the view only, and wrong towards the edges of a wide lens. For a 20 mm tag at 250 mm and a focal length of 600 px, a corner placed to 0.1 px (*assumed*) is 0.04 mm across the view and 0.5 mm along it (*calculated*).
+
+**The camera's own movement.** Tags named in a camera's `reference_tags` sit on something that counts as fixed. What they appear to do is the camera shaking, and it is taken out of every other tag frame by frame: a shift with one or two references, a shift and a rotation with three or more that are not in a line. With a camera made to shake by 1.6 mm and half a degree, three references leave 0.1 to 0.4 mm on a moving tag and one leaves 0.7 to 1.6 mm (*simulated*). With a rolling shutter the references and the tag are seen at slightly different instants within a frame, which limits this to slow motion; which shutter the cameras have is a bench check.
+
+**Settings.** A camera's `settings` can hold `auto_exposure: false`, `exposure`, `gain`, `auto_wb` and `fourcc`; `camera.apply_settings` sets them whenever the camera is opened, and a recording writes what was asked for and what the camera reported to `<camera>_camera.json`. The meaning of the exposure number depends on the driver (*assumed*; to be read back on the camera). Procedure and bench checks for all of this: `docs/bringup/camera-lens-and-tags.md`.
+
 `camera.CameraFeed` reads one camera continuously in the background for the live display (section 13.1): the newest picture with the tags outlined, the tag positions, and optionally a recording as Motion JPEG with one line per frame giving the laptop's UTC time when the frame was read. That time is later than the exposure by the camera's and USB's delay (not measured). Tested with synthetic frames only.
 
-To decide: camera model and interface, which computer records them, lighting inside the closed case, and whether the read time is a good enough frame timestamp. A camera at 30 frames/s shows motion only below 15 Hz (*calculated*: half the frame rate), so the cameras complement the accelerometers at low frequency and for large motions (cables, card sag); they do not replace them. Pixel motion becomes millimetres through the printed tag size.
+To decide: which computer records the cameras, lighting inside the closed case, and whether the read time is a good enough frame timestamp. The camera part in the library stays generic (a USB camera of the UVC class); a wide-angle lens is assumed in the examples. A camera at 30 frames/s shows motion only below 15 Hz (*calculated*: half the frame rate), so the cameras complement the accelerometers at low frequency and for large motions (cables, card sag); they do not replace them. Pixel motion becomes millimetres through the printed tag size.
 
 ## 13. Notebook
 
@@ -765,7 +774,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 - **Accelerometer, six positions.** Each axis up, then down, gravity as reference: offset = (up + down) / 2, sensitivity = (up − down) / 2, as planned in `docs/bringup/iis3dwb-teensy41.md`. The result also reports the largest reading on the two axes that should read their offset, which shows a tilted fixture.
 - **Tilt.** Roll and pitch from the static accelerometer reading against reference angles; the table gives the error at each angle.
 - **Microphone.** Two captures, quiet and loudest expected. Digital gain brings the loud peak to 12 dB below full scale; the event threshold sits 10 dB above the quiet floor (both margins *assumed*). The ICS-43434 has fixed sensitivity, so gain here is a digital factor applied by the logger. A clipped loud capture is reported, because gain cannot fix it.
-- **Swing arm.** Without a shaker, an arm on a servo swings a sensor as a sine at a measured distance r from the shaft (the project [open-servo-shaker](https://github.com/ticohannan/open-servo-shaker) has the arm, its firmware and the formulas; `docs/bringup/servo-swing-arm.md` says how it is used here). The readings then follow from geometry: rotation rate A·2πf, r·A·(2πf)² along the direction of swing and r·(A·2πf)²/2 along the arm at twice the frequency, with gravity's share added when the shaft is horizontal. A servo does not follow its command exactly, so the reference is the inertial sensor's own gyroscope: `swingarm.check_imu` takes the real swing from the rotation rate and sets the accelerometer's readings beside what that swing and r give; `check_accelerometer` does the same for a sensor without a gyroscope, against the swing found elsewhere. A camera looking along the shaft at a tag on the arm measures the swing a third time (`tag_swing`: pivot, radius in pixels, amplitude), which checks the tag tracking against a known motion, and the phase of the swing as camera and sensor saw it gives the camera's delay to a small share of a frame (`camera_offset_ms`). This is a check of scale, sign, axes and timing at a few hertz and a fraction of a g; it says nothing about the sensors at the frequencies of machinery vibration, for which gravity (six positions) and the sensors' data sheets remain the references.
+- **Swing arm.** Without a shaker, an arm on a servo swings a sensor as a sine at a measured distance r from the shaft (the project [open-servo-shaker](https://github.com/ticohannan/open-servo-shaker) has the arm, its firmware and the formulas; `docs/bringup/servo-swing-arm.md` says how it is used here). The readings then follow from geometry: rotation rate A·2πf, r·A·(2πf)² along the direction of swing and r·(A·2πf)²/2 along the arm at twice the frequency, with gravity's share added when the shaft is horizontal. A servo does not follow its command exactly, so the reference is the inertial sensor's own gyroscope: `swingarm.check_imu` takes the real swing from the rotation rate and sets the accelerometer's readings beside what that swing and r give; `check_accelerometer` does the same for a sensor without a gyroscope, against the swing found elsewhere. A camera looking along the shaft at a tag on the arm measures the swing a third time (`tag_swing`: pivot, radius in pixels, amplitude, from centres with the lens's distortion taken out where the camera has a calibration; `tag_turn_swing`: the same swing from the tag's own turning, which needs no pivot), which checks the tag tracking against a known motion, and the phase of the swing as camera and sensor saw it gives the camera's delay to a small share of a frame (`camera_offset_ms`). This is a check of scale, sign, axes and timing at a few hertz and a fraction of a g; it says nothing about the sensors at the frequencies of machinery vibration, for which gravity (six positions) and the sensors' data sheets remain the references.
 - **Current transducer.** First the divider check from the configured resistors (pin voltage at full scale below 3.3 V, or the cell stops). Then readings at several known loads against a reference meter and a least-squares line; gain, offset and worst error go into the configuration with the date.
 
 ## 15. Run sequence
@@ -804,6 +813,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Windows diagnostics | Version 1 | Parsers with recorded text | No |
 | Time setup text (chrony, Windows) | Yes | Not testable here | No |
 | Camera checks | Yes | Synthetic frames | No |
+| Lens calibration, tag positions by pose, reference tags, camera settings held and recorded | Version 1 | 6 tests: a board in pictures made with a known wide lens, tags projected through it with a shaking camera, a pretend camera for the settings | No: no camera calibrated, exposure numbers not confirmed on a driver, shutter kind not known |
 | Frames, placement drawing, condition log, band split, gravity removal, GPS track | Yes | 10 tests | No real placement or log yet |
 | Dataset reader, spectra with notches, notebook explorers, replay seeking | Version 1 | 7 tests on practice sessions and known signals | No real session yet |
 | Export to CSV and `.mat`; tag positions from video | Version 1 | 3 tests, synthetic video | No |
@@ -814,7 +824,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Run series, composited video, calibration tracking | Version 1 | 3 tests with the simulated rig and synthetic video | No |
 | LED outputs (sync flash, lights) and LED alignment of cameras | Version 1, in firmware and Python node | 3 tests: the same output checks on the firmware's node code and on the Python node; LEDs found in synthetic video beside a moving tag and a change of light | No |
 | Copies on two disks certified by a person before erase | Version 1 | Within the offload tests, with a pretend second disk | No |
-| Swing arm: servo sketch, kinematics, checks of sensor and camera | Version 1 | 4 tests against hand calculation and a made-up swing; the sketch is compiled by CI | No |
+| Swing arm adapter (`rigkit.swingarm` over the package `servoshaker`): checks of sensor and camera; the swing from a tag by its arc and by its own turning, with the lens taken out | Version 1 | 6 tests against hand calculation and a made-up swing, also through a wide lens; the arm, its firmware and its formulas are tested in their own project | No |
 | Live collector, dashboard page, replay, marks | Version 1 | 21 tests: simulated nodes, the firmware's node code during a run, a silent test PC, recorded files | No |
 | Camera feed and recording with read-time stamps | Version 1 | Synthetic frames | No |
 | Reduced live signal and preview (section 13.1) | Version 1, in firmware and Python node | 12 tests on both | No |
@@ -833,7 +843,7 @@ The checks for the first runs on hardware, stage by stage, are in [../bringup/or
 4. Pi pins: is the RS485 link the HAT on UART0, and are UART4 for GPS, GPIO 18 for PPS and GPIO 4 for 1-Wire acceptable?
 5. Which stations are at the two ends of the RS485 cable (termination)? Are all transceivers the isolated Waveshare type, and do they provide fail-safe bias?
 6. LAN addresses for the laptop, test PC and Pi; ports 5485 (Pi) and 5486 (test PC).
-7. Cameras: model, which computer records them, frame rate, exposure control, lighting in the case, tag family and size.
+7. Cameras: which computer records them, the exposure and gain to hold, lighting in the case, tag sizes, which tags on the case serve as references, and whether the shutter is rolling or global.
 8. Test PC hardware: processor core count, memory size, and which GPU exactly ("6000" names several generations with different memory sizes and error-reporting features). The load sizes and the GPU log fields depend on it.
 9. Loads: are the built-in kernels enough for the first runs, or should established stress programs run beside them (their logs would be collected as an external workload)? What is the client's workload: start command, health check, a fixed request for the probe?
 10. Diagnostics beyond Windows: may a third-party sensor monitor be installed on the test PC for voltages, fans and more temperatures?

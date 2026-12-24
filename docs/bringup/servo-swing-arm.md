@@ -37,6 +37,23 @@ seen = swingarm.tag_swing(ds.tags(), frequency_hz=1.0, radius_m=0.10)
 
 Pass: `seen["swing_deg"]` agrees with the inertial sensor's `swing_deg`; `seen["px_per_m"]` agrees with a ruler in the picture; `seen["residual_deg"]` is small against the swing. For swings under about ±15° the arc is too short to find its own pivot: see `servoshaker.checks.tag_swing`.
 
+A wide lens bends the arc. In the made-up swing a lens of about 120° made the swing read 8 % too large from raw pixels and within 1 % once the camera had a lens calibration (*simulated*): calibrate the camera first ([camera-lens-and-tags.md](camera-lens-and-tags.md)). `seen["straightened"]` says whether the lens was taken out.
+
+```
+swingarm.tag_turn_swing(ds.tags(), frequency_hz=1.0)
+```
+
+reads the same swing from how far the tag itself turns in the picture. It needs no pivot, so it is the one to use for a short arc, and it should agree with `tag_swing` where both work.
+
+**A camera on the arm alone, for looking into the servo.** A tag on the arm filmed along the shaft shows what the arm really does, with no logger and no session. Record with `camera.CameraFeed(index, record_to="arm", settings=...)`, then:
+
+```
+table = camera.video_tags("arm.avi", "arm_frames.csv", lens=lens, tag_size_mm=20)
+track = camera.one_tag(table)        # t_s, x_px, y_px, turn_deg, and with a lens x_mm, y_mm, z_mm
+```
+
+`x_px`, `y_px` (straightened where the lens is known) and `turn_deg` are the columns that `servoshaker.checks` takes: `tag_swing(track.t_s, track.x_px, track.y_px, f)`, `angle_swing(track.t_s, -track.turn_deg, f)`, and `camera_response` for the gain and lag against the command, which also wants the sync LED's brightness in every frame: `camera.video_brightness("arm.avi", "arm_frames.csv", box=(x0, y0, x1, y1))`. `turn_deg` counts clockwise as the picture is seen, the other way round from `tag_swing`'s angle, hence the minus sign. With a lens and the tag's printed size, `z_mm` is the tag's distance from the camera: an arm that wobbles out of its plane shows there.
+
 **Camera against logger, in time.**
 
 ```

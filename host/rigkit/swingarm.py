@@ -9,6 +9,7 @@ them over, and returns the results as tables.
     table = swingarm.check_imu(ds, "imu_0", radius_m=0.10, frequency_hz=1.0, plane="vertical",
                                radial="x", tangential="y", axial="z")
     seen = swingarm.tag_swing(ds.tags(), frequency_hz=1.0)                # the same swing, from a tag on the arm
+    swingarm.tag_turn_swing(ds.tags(), frequency_hz=1.0)                 # and from the tag's own turning, for a short arc
     swingarm.camera_offset_ms(ds, "imu_0", 1.0, radius_m=0.10)           # camera against logger, from the two phases
 
 What the checks can and cannot show, the formulas and the servo's limits: that project's docs/guide.md.
@@ -80,22 +81,39 @@ def tag_swing(tags, frequency_hz: float, tag=None, camera: str | None = None, ra
     """The swing as a camera saw it, from a tag on the arm (``Dataset.tags()``): ``servoshaker.checks.tag_swing``
     on the centres of the tag that moves most (or of ``tag``, from ``camera``). The phase is counted from
     ``origin_s`` (seconds from the dataset's first sample; default: the first frame used). For swings under
-    about 15 degrees the arc is too short to find its own pivot: see that function."""
-    rows = tags
-    if camera is not None:
-        rows = rows[rows["camera"] == camera]
-    if tag is not None:
-        rows = rows[rows["tag"] == tag]
-    elif len(rows):
-        spread = rows.groupby("tag")["cx_px"].std().fillna(0) + rows.groupby("tag")["cy_px"].std().fillna(0)
-        rows = rows[rows["tag"] == spread.idxmax()]            # the tag that moves most is the one on the arm
-    if len(rows) < 16:
+    about 15 degrees the arc is too short to find its own pivot: see that function, or ``tag_turn_swing``.
+
+    Where the camera has a lens calibration the centres are taken with the lens's distortion removed
+    (``straightened`` in the result is then true); without one a wide lens bends the arc and the swing
+    comes out wrong (``docs/bringup/camera-lens-and-tags.md``)."""
+    from .camera import one_tag
+
+    track = one_tag(tags, tag, camera)
+    if len(track) < 16:
         raise ValueError("fewer than 16 frames with the tag in them")
-    t_s = rows["t_s"].to_numpy(dtype=float)
+    t_s = track["t_s"].to_numpy(dtype=float)
     origin = float(t_s[0] if origin_s is None else origin_s)
-    out = _checks.tag_swing(t_s - origin, rows["cx_px"].to_numpy(dtype=float), rows["cy_px"].to_numpy(dtype=float), frequency_hz,
+    out = _checks.tag_swing(t_s - origin, track["x_px"].to_numpy(dtype=float), track["y_px"].to_numpy(dtype=float), frequency_hz,
                             radius_m=radius_m, fixed=fixed)
-    out.update({"tag": rows["tag"].iloc[0], "origin_s": origin})
+    out.update({"tag": track.attrs["tag"], "origin_s": origin, "straightened": track.attrs["straightened"]})
+    return out
+
+
+def tag_turn_swing(tags, frequency_hz: float, tag=None, camera: str | None = None, origin_s: float | None = None,
+                   fixed: bool = False) -> dict:
+    """The swing from the tag's own turning in the picture (``servoshaker.checks.angle_swing``), which needs
+    no pivot and so also works for a short arc. The turning is counted in the same sense as ``tag_swing``'s
+    angle, so the two phases can be compared. Needs the tag's corners in the table (recordings read since
+    they were kept); with a lens calibration the corners are straightened first."""
+    from .camera import one_tag
+
+    track = one_tag(tags, tag, camera)
+    if len(track) < 16 or "turn_deg" not in track or track["turn_deg"].isna().any():
+        raise ValueError("fewer than 16 frames with the tag's corners in them")
+    t_s = track["t_s"].to_numpy(dtype=float)
+    origin = float(t_s[0] if origin_s is None else origin_s)
+    out = _checks.angle_swing(t_s - origin, -track["turn_deg"].to_numpy(dtype=float), frequency_hz, fixed)
+    out.update({"tag": track.attrs["tag"], "origin_s": origin, "straightened": track.attrs["straightened"]})
     return out
 
 

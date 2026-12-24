@@ -383,11 +383,13 @@ class Dataset:
     def tags(self, cameras=None, refresh: bool = False):
         """AprilTag positions for every frame of the recorded video, as one table.
 
-        Columns: camera, frame, ``t_s``, ``utc``, tag, label, centre in pixels, side in pixels, movement
+        Columns: camera, frame, ``t_s``, ``utc``, tag, label, centre, side and corners in pixels, movement
         from the tag's median position in pixels (image right and down) and, where the tag's printed size
         is known, in millimetres; with the camera's mount in the configuration also along the case's axes.
-        See ``camera.tag_table`` for how that is worked out and what it cannot see. The detection result is
-        kept beside each video as ``<camera>_tags.csv``, so the video is read only once.
+        With a lens calibration for the camera the millimetres come from each tag's place in front of the
+        camera (three directions); tags named as references have the camera's own movement taken out of
+        the others. See ``camera.tag_table`` for how that is worked out and what it cannot see. The
+        detection result is kept beside each video as ``<camera>_tags.csv``, so the video is read only once.
         """
         import pandas as pd
 
@@ -398,15 +400,14 @@ class Dataset:
             if cameras and name not in cameras:
                 continue
             side = video.with_name(name + "_tags.csv")
-            if side.exists() and not refresh:
-                raw = pd.read_csv(side)
-            else:
+            raw = pd.read_csv(side) if side.exists() and not refresh else None
+            if raw is None or "x0_px" not in raw.columns:       # a list kept before the corners were kept is made again
                 raw = camera.detect_video(video, frames_csv, family=self._cam(name).get("settings", {}).get("tag_family", "tag36h11"))
                 try:
                     raw.to_csv(side, index=False)
                 except OSError:
                     pass
-            table = camera.tag_table(raw, self.cfg, name)
+            table = camera.tag_table(raw, self.cfg, name, frame_size=camera.video_size(video))
             table.insert(0, "camera", name)
             table.insert(2, "t_s", table.pop("utc_ns") / 1e9 - self.t0)
             table.insert(3, "utc", pd.to_datetime(((table["t_s"] + self.t0) * 1e9).astype("int64"), unit="ns", utc=True))
