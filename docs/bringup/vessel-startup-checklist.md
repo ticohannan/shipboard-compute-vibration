@@ -13,7 +13,7 @@ Bring a printed copy and tick each line. Write the time beside each section; the
 3. Firmware on both loggers, the Pi service and the test PC agent are from the same commit as the laptop's copy of the repository; note the commit.
 4. Cards in the loggers and the Pi are empty or offloaded and certified (section 13); the laptop's disk and the external drive have room for the planned runs (section 5).
 5. The Pi's packages and time setup are done while it still has internet (`host/pi/README.md`).
-6. Packed: spare cards, spare fuses, spare bus cable and network cables, RS485 modules, a meter, a USB power meter, tape and cable ties, insulating mounts, the printed page `rig.html` for the trial's configuration (section 3.6: bus, power, grounds, pin maps, wiring list), this checklist.
+6. Packed: spare cards, spare fuses, spare bus cable and network cables, RS485 modules, a meter, a USB power meter, tape and cable ties, insulating mounts, the printed [wiring-faults-and-symptoms.md](wiring-faults-and-symptoms.md), the printed page `rig.html` for the trial's configuration (section 3.6: bus, power, grounds, pin maps, wiring list), this checklist.
 7. Windows updates on the test PC and the laptop are done and paused; sleep and hibernation are off on both.
 
 ## B. Placing and fastening
@@ -78,6 +78,8 @@ Bring a printed copy and tick each line. Write the time beside each section; the
 
 ## J. If something is wrong
 
+Symptom by symptom, with the reasons, and the rules for changing wiring on board: [wiring-faults-and-symptoms.md](wiring-faults-and-symptoms.md). Bring it printed. The first checks:
+
 | What is seen | First thing to check |
 | --- | --- |
 | A logger does not answer | Its supply voltage; the bus terminals; then [bus-roles.md](bus-roles.md) section 4 |
@@ -87,6 +89,9 @@ Bring a printed copy and tick each line. Write the time beside each section; the
 | No GPS fix | Antenna's view of the sky; its connector |
 | New noise on a sensor | A USB cable or monitor left plugged in; a mount touching metal; section C.3 again |
 | The test PC restarts or freezes | Note the time; its UPS; do not restart the loggers. Section 12.2 covers carrying on |
+| Errors that follow the test PC's load, not the motion | Sensor leads near its power cables (faults guide 2.10) |
+| A logger restarts (`restarts` counts up) | Voltage at its supply terminals while it records (faults guide 2.6) |
+| Stray bytes and frame errors at an even rate | Bus idle voltage against termination (faults guide 2.4) |
 | Power cut | The loggers resume by themselves; check the session after power returns (section 12.2) |
 
 ## K. Shutting down

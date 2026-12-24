@@ -183,7 +183,7 @@ Points of the design:
 - a node has at most one PPS input; the source it names is a device with a PPS output; and with a `power` section, the node shares a ground with the node that device is on (the edge needs a common reference);
 - in a `power` section: every load's source exists, no fuse is below its load's peak current, and no source is loaded above its rating.
 
-`rigkit.power` works on the same section without hardware: `budget` adds up each source's loads, `ground_groups` lists which grounds are joined and whether each group reaches earth, `ground_loops` names every connection that closes a ring, and `open_grounds` lists the connections that must stay open, marking those whose closing would make a loop. `report_text` prints all of it. Rules and a bench test: [../bringup/power-grounding-rs485.md](../bringup/power-grounding-rs485.md).
+`rigkit.power` works on the same section without hardware: `budget` adds up each source's loads, `ground_groups` lists which grounds are joined and whether each group reaches earth, `ground_loops` names every connection that closes a ring, and `open_grounds` lists the connections that must stay open, marking those whose closing would make a loop. `report_text` prints all of it. Rules and a bench test: [../bringup/power-grounding-rs485.md](../bringup/power-grounding-rs485.md). What a broken rule looks like in the data, and how to change wiring during a trial: [../bringup/wiring-faults-and-symptoms.md](../bringup/wiring-faults-and-symptoms.md).
 
 ### Editing
 

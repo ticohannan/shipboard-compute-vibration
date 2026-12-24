@@ -1,6 +1,6 @@
 # Power, grounding and the RS485 line: how to plan and test them
 
-A generic guide for a rig of this kind: loggers on microcontrollers, a small computer as bus master, a laptop, and a computer under test, all near each other, with one logger some metres away. It gives the rules, the reasons and a bench test. The plan for a particular rig, with its real supplies, positions and cable runs, is kept with that rig's private records.
+A generic guide for a rig of this kind: loggers on microcontrollers, a small computer as bus master, a laptop, and a computer under test, all near each other, with one logger some metres away. It gives the rules, the reasons and a bench test. What each rule protects against, what a broken rule looks like in the data, and how to change wiring on board are in [wiring-faults-and-symptoms.md](wiring-faults-and-symptoms.md). The plan for a particular rig, with its real supplies, positions and cable runs, is kept with that rig's private records.
 
 Nothing here has been measured. Sources: **[PJRC]** `docs/hardware/teensy41.md`; **[XY]** `docs/hardware/xy-485.md`; **[CR]** `docs/bringup/cr4110-teensy41.md`; **[LED]** `leds-sync-and-light.md`. Numbers not from these are marked *assumed* or *calculated*.
 
