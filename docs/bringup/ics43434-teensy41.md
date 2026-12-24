@@ -62,13 +62,6 @@ Check:
 
 ## 4. Measurements
 
-*Measured* on 2026-12-20 with two microphones on one Teensy 4.1:
-
-| Item | Result |
-| --- | --- |
-| Channel separation | Left and right respond separately |
-| Clipping | None seen |
-
-No sound levels were recorded, and nothing has been compared with a sound level meter. The `SPL_dB` reference changed from −26 to −29 dB after this test.
+Results are kept in the project's private records, not in this guide. Note the date, whether left and right respond separately, any clipping, and sound levels next to a sound level meter.
 
 Prepared with assistance from AI.

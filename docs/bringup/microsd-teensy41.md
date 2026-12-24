@@ -40,7 +40,7 @@ Teensy B needs     : 0.21 MB/s, buffer ... KB
 PASS: fast enough for a full backup copy on the card
 ```
 
-The test takes about 13 s at 21 MB/s (*calculated*: 268 MB / 21 MB/s). It runs once; press Upload again to repeat it.
+The test takes about 13 s at 20 MB/s (*calculated*: 268 MB / 20 MB/s; the speed is *assumed*). It runs once; press Upload again to repeat it.
 
 The two data rates are *calculated*:
 
@@ -53,15 +53,8 @@ Buffer = rate × slowest write × 2, where the factor 2 is an *assumed* margin. 
 
 ## 4. Measurements
 
-*Measured* on 2026-12-21, one run on each of two Teensy 4.1 boards. The card make and size were not recorded.
+Results are kept in the project's private records, not in this guide. Note the date, card make and size, average speed, slowest write and the two buffer sizes.
 
-| Item | Board 1 | Board 2 |
-| --- | --- | --- |
-| Average write speed | 21.0 MB/s | about 20.9 MB/s, estimated from timestamps |
-| Slowest 32 KB write | 46.8 ms | not recorded |
-| Buffer for Teensy A (*calculated*) | 44 KB | |
-| Buffer for Teensy B (*calculated*) | 19 KB | |
-
-Board 1 writes about 44 times faster than Teensy A needs (*calculated*). One run does not show the worst case: cards can stall for longer as they fill, so repeat the test with the final card, nearly full, before fixing the buffer size.
+One run does not show the worst case: cards can stall for longer as they fill, so repeat the test with the final card, nearly full, before fixing the buffer size.
 
 Prepared with assistance from AI.

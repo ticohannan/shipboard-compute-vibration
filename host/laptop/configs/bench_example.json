@@ -2,7 +2,7 @@
   "schema": "rigkit.experiment/1",
   "experiment": {
     "name": "bench_example",
-    "description": "Bench wiring as documented in docs/bringup on 2026-12-21. Values marked 'assumed' are not decided or not measured yet.",
+    "description": "Example wiring from the guides in docs/bringup. Values marked 'assumed' are not decided or not measured yet.",
     "planned_duration_s": 7200,
     "operator": "",
     "parent": null
@@ -183,8 +183,8 @@
       "storage": {
         "medium": "microSD",
         "free_bytes": null,
-        "write_bytes_per_s": 21000000,
-        "basis": "write speed measured 2026-12-21, docs/bringup/microsd-teensy41.md; card size not recorded"
+        "write_bytes_per_s": 20000000,
+        "basis": "assumed: measure the card with docs/bringup/microsd-teensy41.md"
       }
     },
     "teensy_b": {
@@ -194,8 +194,8 @@
       "storage": {
         "medium": "microSD",
         "free_bytes": null,
-        "write_bytes_per_s": 21000000,
-        "basis": "write speed measured 2026-12-21 on the other board; card size not recorded"
+        "write_bytes_per_s": 20000000,
+        "basis": "assumed: measure the card with docs/bringup/microsd-teensy41.md"
       }
     }
   },

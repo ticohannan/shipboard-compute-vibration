@@ -64,6 +64,6 @@ Check:
 
 ## 4. Measurements
 
-None yet. The probes had not been wired to the Teensy as of 2026-12-21. Results are kept in the project's private records, not in this guide. Note the date, ROM ID and position of each probe, and the spread at room temperature.
+Results are kept in the project's private records, not in this guide. Note the date, ROM ID and position of each probe, and the spread at room temperature.
 
 Prepared with assistance from AI.

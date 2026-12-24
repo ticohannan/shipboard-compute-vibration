@@ -124,7 +124,7 @@ class SimNode(Node):
                     if dev.get("bus_type") == "onewire"]
             return {"roms": roms, "simulated": True}
         if test == "sd_speed":
-            return {"write_mb_per_s": 21.0, "read_mb_per_s": 22.5, "slowest_write_ms": 46.8,
+            return {"write_mb_per_s": 20.0, "read_mb_per_s": 20.0, "slowest_write_ms": 50.0,
                     "size_mb": args.get("size_mb", 64), "simulated": True}
         if test == "bus_speed":
             return {"simulated": True,

@@ -70,17 +70,10 @@ On the Teensy the SPI clock line only reaches its mode 3 idle level on the first
 
 ## 4. Measurements
 
-All *measured* on 2026-12-20 with three sensors on one Teensy 4.1:
+Results are kept in the project's private records, not in this guide. Note the date, the sample rate, `tagErr` and `ovr` of each sensor, and its zero-g offset.
 
-| Item | Result |
-| --- | --- |
-| Sample rate | 26,775 to 26,852 Hz across the three sensors, 0.4 to 0.7 % above nominal (*calculated*) |
-| Tag errors | 0 |
-| FIFO overruns | 0 |
-| Zero-g offset | Up to about 0.1 g, inside the ±180 mg limit [IIS] |
+Each sensor runs on its own clock, accurate to ±1 % typical [IIS], so over an hour a sample count alone can be about 36 s out (*calculated*). The three streams need a shared time mark.
 
-The rates differ by up to 0.29 % between sensors (*calculated*), about 10 s over an hour, so the three streams need a shared time mark.
-
-Not done yet: six-position calibration to remove the offsets, and a check against a known vibration frequency.
+After this test: six-position calibration to remove the offsets, and a check against a known vibration frequency.
 
 Prepared with assistance from AI.

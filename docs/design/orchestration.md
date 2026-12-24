@@ -244,7 +244,7 @@ How each side takes its timestamp in version 1:
 
 Both errors only ever make a stamp late, and the fit averages over many marks. Whether that is good enough is a measurement to make: feed the GPS PPS to a Teensy pin as well (`gps_bringup` already times a PPS edge) and compare.
 
-Why a fit and not a clock set: the IIS3DWB sample clocks differ by up to 0.29 % between sensors, about 10 s over an hour (*measured*, `docs/bringup/iis3dwb-x3-teensy41.md`). Sample counts alone cannot place data in time; each block of samples carries a node timestamp, and the node clock needs the UTC fit.
+Why a fit and not a clock set: each IIS3DWB runs on its own sample clock, accurate to ±1 % typical (*documented*, datasheet DS12569 Rev 8 in `datasheets/iis3dwb/`), about 36 s over an hour (*calculated*). Sample counts alone cannot place data in time; each block of samples carries a node timestamp, and the node clock needs the UTC fit.
 
 **NTP.** `timesync.chrony_conf` produces the chrony settings for the Pi (PPS locked to the GPS time of day, serving the LAN, falling back to its own clock when GPS is lost). `timesync.windows_ntp_client_commands` produces the commands that point a Windows 10 or 11 computer at the Pi with a 64 s poll (*assumed* interval). Neither has been run on the hardware. `timesync.sntp_query` measures the offset between the laptop and the Pi from the notebook, and the Pi's self-tests `pps`, `gps` and `chrony` report edges counted, fix and satellites, and chrony's reference, stratum and offset.
 
@@ -265,7 +265,7 @@ Why a fit and not a clock set: the IIS3DWB sample clocks differ by up to 0.29 % 
 
 The table plans for the IMUs at their 960 Hz chip rate. Firmware version 1 polls them at 200 Hz (section 11), so Teensy B writes less than planned.
 
-`storage.storage_check` compares each node's need for the planned duration with the free space the node reports, with 5 % for block headers and a 25 % margin (both *assumed*), and answers OK, TIGHT, FAIL or UNKNOWN. It also compares the node's data rate with its measured card write speed (21 MB/s *measured*, `docs/bringup/microsd-teensy41.md`).
+`storage.storage_check` compares each node's need for the planned duration with the free space the node reports, with 5 % for block headers and a 25 % margin (both *assumed*), and answers OK, TIGHT, FAIL or UNKNOWN. It also compares the node's data rate with its measured card write speed (20 MB/s *assumed* in the example; `docs/bringup/microsd-teensy41.md` describes the test).
 
 ### 9.2 Downloading over RS485
 
@@ -425,7 +425,7 @@ The command builders and parsers are tested with recorded text. The commands the
 
 **Structure.** The node logic (`rk_node.cpp`: frames, all messages, time marks, configuration with SHA-256, captures, run files) makes no hardware calls. It talks to the board through one interface (clock, bus bytes out, files, streams, self-tests). `rig_board.cpp` implements that interface for the Teensy 4.1; `host_test/emulator.cpp` implements it for a PC with synthetic sensors. The tests build the emulator and drive it with the same Python bus master and run-file reader used on the rig, so every message, the configuration store, captures, runs, part roll-over and time marks are exercised in the C++ that goes on the Teensy.
 
-**Sampling and writing are separated.** The longest card write measured was 46.8 ms (*measured*, `docs/bringup/microsd-teensy41.md`), longer than a sensor FIFO can wait. So a timer interrupt every 5 ms reads the sensors into buffers in RAM, and the main loop writes those buffers to the card in 32 kB pieces. At 26,667 Hz one tick brings about 133 samples per IIS3DWB (*calculated*), and each IIS3DWB buffer holds 8,192 samples, 0.31 s (*calculated*). If the main loop still falls behind, the samples that do not fit are dropped and the next block is flagged, and the count appears in STATUS and in the run's end block. Run files get their space up front (1 GiB) to keep writes short.
+**Sampling and writing are separated.** A single card write can stall for tens of milliseconds (*assumed*; `docs/bringup/microsd-teensy41.md` describes the test), longer than a sensor FIFO can wait. So a timer interrupt every 5 ms reads the sensors into buffers in RAM, and the main loop writes those buffers to the card in 32 kB pieces. At 26,667 Hz one tick brings about 133 samples per IIS3DWB (*calculated*), and each IIS3DWB buffer holds 8,192 samples, 0.31 s (*calculated*). If the main loop still falls behind, the samples that do not fit are dropped and the next block is flagged, and the count appears in STATUS and in the run's end block. Run files get their space up front (1 GiB) to keep writes short.
 
 **Sensors in version 1.**
 

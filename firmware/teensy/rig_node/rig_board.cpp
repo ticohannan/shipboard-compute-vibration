@@ -19,7 +19,7 @@ const uint32_t BUS_BAUD = 115200;      // links.rs485.baud in the configuration
 const uint32_t REPLY_DELAY_US = 300;   // lets the master's transceiver release the line (assumed value)
 const uint32_t RX_TICK_US = 200;       // bus bytes are collected and time-stamped this often
 const uint32_t SAMPLE_TICK_US = 5000;  // sensors are read this often, into RAM
-const uint32_t WRITE_CHUNK = 32768;    // bytes per card write, as measured with microsd_bringup
+const uint32_t WRITE_CHUNK = 32768;    // bytes per card write, the size microsd_bringup tests
 
 // ---- clock: micros() extended to 64 bits (it wraps every 71.6 minutes) -----------------------------
 
@@ -314,7 +314,7 @@ class TeensyHal : public Hal {
         d.fsCode = fs == 2 ? 0 : fs == 16 ? 1 : fs == 8 ? 3 : 2;
         pinMode(d.cs, OUTPUT);
         digitalWriteFast(d.cs, HIGH);
-        ringSamples = 8192;  // 0.31 s at 26.7 kHz; the longest card write measured was 47 ms
+        ringSamples = 8192;  // 0.31 s at 26.7 kHz; card writes can stall for tens of ms
       } else if (d.kind == PART_LSM6DSV16X) {
         d.wire = strcmp(port, "Wire1") == 0 ? &Wire1 : strcmp(port, "Wire2") == 0 ? &Wire2 : &Wire;
         d.addr = (uint8_t)jsonGetNum(dev, end, "address", 0x6B);

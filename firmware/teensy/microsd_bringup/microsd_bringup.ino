@@ -4,7 +4,7 @@
 // while the card stalls. Deletes the test file at the end.
 //
 // Card format: FAT32 or exFAT (cards over 32 GB come as exFAT; both work).
-// Serial Monitor at any baud. Takes about 13 s at 21 MB/s.
+// Serial Monitor at any baud. Takes about 13 s at 20 MB/s.
 //
 // Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
 

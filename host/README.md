@@ -7,7 +7,7 @@ Python for the computers around the test rig. Design: [docs/design/orchestration
 | `rigkit/` | Package with no experiment-specific code: configuration, wiring drawings, control-bus protocol and nodes, run files, storage and time calculations, calibration, camera checks, coordinate frames and placement, run-condition log, burst load, Windows diagnostics, sessions |
 | `rigkit/library/` | Board pin maps and part definitions as JSON |
 | `laptop/orchestration.ipynb` | The notebook for the orchestration laptop |
-| `laptop/configs/` | Experiment configurations; `bench_example.json` is the bench wiring from `docs/bringup/` |
+| `laptop/configs/` | Experiment configurations; `bench_example.json` is the example wiring from `docs/bringup/` |
 | `pi/` | Raspberry Pi service: bus master, time marks, TCP door for the laptop, DS18B20 and GPS logging |
 | `testpc/` | Test PC agent: burst load, external workloads, Windows diagnostics |
 | `tests/` | Tests for `rigkit`, and for the Teensy firmware's node code built for the PC |

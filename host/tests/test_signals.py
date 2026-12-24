@@ -76,9 +76,9 @@ def test_capture_file_round_trip():
 def test_bringup_sketch_output_is_parsed():
     lines = ["iis3dwb_x3_bringup start", "sensor 0 (CS pin 10): WHO_AM_I=0x7B OK",
              "sensor,samples_per_s,mean_x_g,mean_y_g,mean_z_g,rms_x_mg,rms_y_mg,rms_z_mg,tagErr,ovr",
-             "0,26775,0.012,-0.004,1.003,2.1,2.0,3.4,0,0", "# note", "1,26852,0.020,0.001,0.998,2.2,1.9,3.1,0,0", ""]
+             "0,26650,0.012,-0.004,1.003,2.1,2.0,3.4,0,0", "# note", "1,26700,0.020,0.001,0.998,2.2,1.9,3.1,0,0", ""]
     frame, notes = serialcsv.parse_lines(lines)
-    assert list(frame.samples_per_s) == [26775, 26852] and frame.shape == (2, 10)
+    assert list(frame.samples_per_s) == [26650, 26700] and frame.shape == (2, 10)
     assert "# note" in notes and notes[0] == "iis3dwb_x3_bringup start"
     frame, _ = serialcsv.parse_lines(["t_ms,probe0_C,probe1_C", "1000,21.5,CRC_ERR", "2000,21.6,21.4"])
     assert frame.probe1_C.tolist() == ["CRC_ERR", 21.4]
