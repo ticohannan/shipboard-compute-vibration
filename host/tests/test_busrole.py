@@ -1,0 +1,227 @@
+# Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+"""Bus roles without hardware: the service as master and as slave, a second master noticed from
+both ends, the portal's page, interface and terminal view, and the ordered switch from the laptop."""
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import pytest
+
+from rigkit import busrole, heartbeat, portal
+from rigkit.bridge import BusService
+from rigkit.heartbeat import Board, BusListener
+from rigkit.protocol import Frame, Msg
+from rigkit.rig import Rig
+from rigkit.simnode import SimNode
+from rigkit.transport import Bus, BusError, Wire
+
+
+def wait_for(condition, seconds=4.0):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if condition():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+@pytest.fixture
+def line(tmp_path):
+    wire = Wire()
+    service = BusService(wire.tap(), node=SimNode(1, "pi", {}), address=1, sync_period_s=0.05, host="127.0.0.1", port=0)
+    service.status_log, service.role_file = tmp_path / "status.jsonl", tmp_path / "bus_role.json"
+    service.conflict_window_s = 0.5
+    service.start()
+    logger = BusListener(wire.tap(), 2, node=SimNode(2, "teensy_a", {})).start()
+    yield type("Line", (), dict(wire=wire, service=service, folder=tmp_path))
+    logger.stop(), service.stop()
+
+
+def test_service_as_slave_sends_nothing_and_answers_another_master(line):
+    assert wait_for(lambda: line.service.stats["sync_sent"] >= 2)
+    state = line.service.set_role("slave")
+    assert state["role"] == "slave" and json.loads(line.service.role_file.read_text())["role"] == "slave"
+    sent = line.service.stats["sync_sent"]
+    laptop = Bus(line.wire.tap(), 16, timeout=1.0, retries=0)
+    assert laptop.request_json(1, Msg.IDENT)["name"] == "pi"            # the Pi's node answers on the serial line
+    assert laptop.request_json(2, Msg.IDENT)["name"] == "teensy_a"
+    laptop.time_mark(1)
+    assert wait_for(lambda: len(line.service.node._pairs) >= 1)          # and takes time marks like any station
+    time.sleep(0.3)
+    assert line.service.stats["sync_sent"] == sent and laptop.foreign == {}
+    state = line.service.state()
+    assert state["masters_heard"]["16"]["frames"] >= 3 and state["conflict"] is None
+    assert line.service.exchange(Frame(2, 16, 1, Msg.PING, b"x").encode()) == b""     # nothing from the door goes out
+    assert any("frames from the TCP door were not put on the line" in t for t in
+               portal.advice({**line.service.state(), "clients": 1}))
+    # A restarted service keeps the role.
+    again = BusService(line.wire.tap(), address=1, host="127.0.0.1", port=0, sync_period_s=0)
+    again.role_file = line.service.role_file
+    again.start()
+    assert again.role == "slave"
+    again.stop()
+    events = [json.loads(x).get("event") for x in (line.folder / "status.jsonl").read_text().splitlines()]
+    assert "role slave" in events
+
+
+def test_slave_with_no_master_says_so(line):
+    line.service.set_role("slave")
+    assert any(text.startswith("NO MASTER") for text in portal.advice(line.service.state()))
+
+
+def test_second_master_is_noticed_from_both_ends_and_an_echo_is_not_one(line):
+    assert wait_for(lambda: line.service.stats["sync_sent"] >= 2)
+    assert line.service.state()["conflict"] is None
+    tap = line.wire.tap()
+    tap.write(line.service._sent[-1])                                    # the service's own frame coming back
+    assert wait_for(lambda: line.service.line["echoes"] == 1) and line.service.state()["conflict"] is None
+    laptop = Bus(tap, 16, timeout=0.3, retries=0)                        # a second master starts talking
+    for _ in range(3):
+        try:
+            laptop.ping(2)
+        except BusError:
+            pass
+    assert wait_for(lambda: line.service.state()["conflict"] is not None)
+    state = line.service.state()
+    assert "16" in state["foreign_requests"] and "address 16" in state["conflict"]
+    assert portal.advice(state)[0].startswith("TWO MASTERS")
+    assert wait_for(lambda: (laptop.sniff(), 1 in laptop.foreign)[1])   # the laptop hears the Pi's time marks
+    events = [json.loads(x).get("event") for x in (line.folder / "status.jsonl").read_text().splitlines()]
+    assert events.count("request from another master heard") == 1
+    assert wait_for(lambda: line.service.state()["conflict"] is None, 3.0)   # it clears once the other one stops
+
+
+def test_portal_page_interface_and_terminal(line, capsys):
+    gate = portal.Portal(line.service, "pi", token="s3cret")
+    url = f"http://127.0.0.1:{gate.serve('127.0.0.1', 0).server_address[1]}"
+    try:
+        page = urllib.request.urlopen(url + "/").read().decode()
+        assert "RS485 MASTER" in page and "To switch to slave" in page and "Switch this station to SLAVE" in page
+        assert 'http-equiv="refresh"' in page and "name='token'" in page
+        client = portal.PortalClient(url, "s3cret")
+        assert client.state()["role"] == "master" and client.state()["name"] == "pi"
+        with pytest.raises(IOError, match="403"):
+            portal.PortalClient(url, "nope").set_role("slave")
+        with pytest.raises(IOError, match="400"):
+            client.set_role("captain")
+        assert client.set_role("slave")["role"] == "slave"
+        # The page's own button: a form post, answered with a redirect back to the page.
+        form = urllib.parse.urlencode({"role": "master", "token": "s3cret"}).encode()
+        page = urllib.request.urlopen(urllib.request.Request(url + "/api/role", data=form)).read().decode()
+        assert "RS485 MASTER" in page and line.service.role == "master"
+        form = urllib.parse.urlencode({"role": "slave", "token": "wrong"}).encode()
+        page = urllib.request.urlopen(urllib.request.Request(url + "/api/role", data=form)).read().decode()
+        assert "Not switched" in page and line.service.role == "master"
+        assert set(client.time_checks()) == {"pps", "gps", "chrony"}
+
+        assert portal.main(["status", "--url", url]) == 0
+        text = capsys.readouterr().out
+        assert "ROLE: MASTER" in text and "CONFLICT: none" in text and "TO SWITCH TO SLAVE" in text and "1. On this computer" in text
+        assert portal.main(["role", "slave", "--url", url, "--token", "s3cret"]) == 0
+        assert "Role is now SLAVE." in capsys.readouterr().out and line.service.role == "slave"
+        # Going back to master is refused from the terminal while another master is heard.
+        laptop = Bus(line.wire.tap(), 16, timeout=0.5, retries=0)
+        laptop.ping(1)
+        assert portal.main(["role", "master", "--url", url, "--token", "s3cret"]) == 2
+        assert "Not switched: another master is still heard" in capsys.readouterr().out and line.service.role == "slave"
+        assert portal.main(["status", "--url", "http://127.0.0.1:9"]) == 1
+        assert "No answer from the portal" in capsys.readouterr().out
+    finally:
+        gate.stop()
+
+
+@pytest.fixture
+def practice(cfg, lib, tmp_path):
+    rig = Rig.simulated(cfg, lib)
+    logged = []
+    board = Board(log=lambda event, **data: logged.append({"event": event, **data}))
+    control = busrole.connect(cfg, rig, board, log=board.log, folder=tmp_path, practice=True)
+    control.settle_s = 6.0          # quiet_s stays above the time-mark period, or a sending master is missed
+    control.practice_service.conflict_window_s = 3.0   # above the 1 s between the laptop's time marks
+    yield type("Practice", (), dict(rig=rig, board=board, control=control, logged=logged, folder=tmp_path))
+    board.stop()
+
+
+def state_of(board, name):
+    return {r["link"]: r["state"] for r in board.refresh()}.get(name)
+
+
+def test_switch_to_laptop_master_and_back_in_order(practice):
+    control, board = practice.control, practice.board
+    assert control.role == "slave" and wait_for(lambda: state_of(board, "bus roles") == "ok")
+    steps = control.switch("master")
+    assert [s["ok"] for s in steps] == [True] * 5, steps
+    assert "told to be slave" in steps[1]["step"] and "line is quiet" in steps[2]["step"]
+    assert control.practice_service.role == "slave" and control.role == "master"
+    assert "rs485: pi heard by laptop" not in board.sources and state_of(board, "bus roles") == "ok"
+    assert wait_for(lambda: control.marker.sent >= 1 and len(control.practice_service.node._pairs) >= 1)
+    assert control.bus.request_json(2, Msg.IDENT)["name"] == "teensy_a"
+    steps = control.switch("slave")
+    assert [s["ok"] for s in steps] == [True] * 7, steps
+    assert control.practice_service.role == "master" and control.marker is None
+    assert wait_for(lambda: state_of(board, "rs485: laptop heard by pi") == "ok" and state_of(board, "bus roles") == "ok")
+    assert control.bus.request_json(2, Msg.IDENT)["name"] == "teensy_a"          # now through the door
+    steps = control.switch("slave")                       # pressing the button for the role already held is harmless
+    assert len(steps) == 2 and steps[1]["ok"] and "told to be master" in steps[1]["step"]
+    assert [e["step"][:2] for e in practice.logged if e["event"] == "bus role step"][:5] == ["1.", "2.", "3.", "4.", "5."]
+    assert control.diagnose().ok.all()
+
+
+def test_conflict_shows_on_the_board_and_in_the_diagnosis(practice):
+    control, board = practice.control, practice.board
+    control.switch("master")
+    control.portal.set_role("master")                        # somebody presses the Pi's button without telling
+    assert wait_for(lambda: state_of(board, "bus roles") == "conflict", 6.0)
+    assert wait_for(lambda: "both laptop and pi are set to master" in control.snapshot()["detail"], 6.0)
+    assert wait_for(lambda: "hears requests from address 1" in control.snapshot()["detail"], 6.0)
+    assert wait_for(lambda: control.practice_service.state()["conflict"], 4.0)    # the Pi has heard the laptop too
+    table = control.diagnose()
+    assert not table[table.check == "exactly one master"].ok.item()
+    assert not table[table.check == "laptop hears a second master"].ok.item()
+    assert any(f.startswith("TWO MASTERS") for f in table.finding)
+    steps = control.switch("master")                      # the button for the role wanted settles it
+    assert steps[1]["ok"] and control.practice_service.role == "slave"
+    assert wait_for(lambda: state_of(board, "bus roles") == "ok", 15.0)
+    # Both slaves: nobody is timing the loggers.
+    control.switch("slave")
+    control.portal.set_role("slave")
+    assert wait_for(lambda: state_of(board, "bus roles") == "no master", 6.0)
+
+
+def test_switch_is_put_back_when_the_pi_cannot_be_told_or_the_line_is_not_quiet(practice):
+    control = practice.control
+    real = control.portal.set_role
+    control.portal.set_role = lambda role: (_ for _ in ()).throw(OSError("unreachable"))
+    steps = control.switch("master")
+    assert not steps[1]["ok"] and "put back" in steps[-1]["step"] and "repeat with force" in steps[-1]["detail"]
+    assert control.role == "slave" and control.practice_service.role == "master"
+    # With force the laptop goes on to the quiet-line check, which finds the Pi still sending and stops.
+    steps = control.switch("master", force=True)
+    assert "skipped (force)" in steps[1]["detail"] and not steps[2]["ok"] and "address 1" in steps[2]["detail"]
+    assert control.role == "slave"
+    control.portal.set_role = real
+    assert all(s["ok"] for s in control.switch("master")) and control.role == "master"
+
+
+def test_node_time_rows_follow_marks_and_notice_a_wrong_clock(practice, cfg, lib):
+    board, rig = practice.board, practice.rig
+    names = [n for n in board.sources if n.startswith("time: teensy")]
+    assert names == ["time: teensy_a", "time: teensy_b"]
+    link = board.sources["time: teensy_a"]
+    assert wait_for(lambda: link.poll_once()["ok"], 4.0)
+    snap = link.snapshot()
+    assert snap["state"] == "ok" and abs(snap["clock_offset_ms"]) < 20 and "time mark" in snap["detail"]
+    assert (practice.folder / "time_teensy_a.jsonl").exists()
+    assert not any(isinstance(s, heartbeat.ClockCheck) and "teensy" in n for n, s in board.sources.items())
+    # The same node judged from a computer whose clock is 2 s off: the row says so.
+    off = heartbeat.node_time_link(rig.bus, "teensy_a", rig.addresses["teensy_a"], clock=lambda: time.time_ns() + 2_000_000_000)
+    assert off.poll_once()["state"] == "time off" and "-2000" in off.snapshot()["detail"][:120].replace(",", "")
+    # No marks any more: lost, with the reason.
+    for closer in practice.control.closers:
+        if getattr(closer, "__self__", None).__class__.__name__ == "TimeMarker":
+            closer()
+    stale = heartbeat.node_time_link(rig.bus, "teensy_a", rig.addresses["teensy_a"], max_mark_age_s=0.3, lost_after=1)
+    time.sleep(0.5)
+    assert stale.poll_once()["state"] == "lost" and "not being timed" in stale.snapshot()["detail"]

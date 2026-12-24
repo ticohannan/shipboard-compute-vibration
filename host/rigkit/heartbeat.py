@@ -99,6 +99,7 @@ class BusListener:
         self.error: str | None = None
         self.port_errors = 0
         self.heard: dict[int, dict] = {}       # source address -> frames, time of the latest
+        self.masters: dict[int, float] = {}    # source address of requests and broadcasts -> time of the latest
         self.marks = self.marks_missed = self.answered = self.relayed = self.own_echo = self.frame_errors = 0
         self._lags_ms: list[float] = []
         self._sync_rx: tuple[int, int] | None = None
@@ -198,6 +199,8 @@ class BusListener:
             h = self.heard.setdefault(frame.src, {"frames": 0, "last": rx_mono})
             h["frames"] += 1
             h["last"] = rx_mono
+            if not frame.is_reply:
+                self.masters[frame.src] = rx_mono
             try:
                 if frame.dst == BROADCAST and frame.type == Msg.TIME_SYNC:
                     self._sync_rx = (struct.unpack("<H", frame.payload[:2])[0], rx_ns)
@@ -229,6 +232,7 @@ class BusListener:
             heard = {str(a): {"frames": h["frames"], "age_s": round(now - h["last"], 1)}
                      for a, h in sorted(self.heard.items())}
             lags = sorted(self._lags_ms)
+            masters = sorted(str(a) for a, t in self.masters.items() if now - t <= self.silent_after_s)
         master = heard.get(str(self.master_address))
         age = master["age_s"] if master else None
         if self.error:
@@ -250,7 +254,7 @@ class BusListener:
         return {"link": self.label, "state": state, "age_s": age, "simulated": self.simulated, "detail": detail,
                 "marks": self.marks, "marks_missed": self.marks_missed, "mark_lag_ms": lag, "answered": self.answered,
                 "frame_errors": self.frame_errors, "relayed": self.relayed, "own_echo": self.own_echo,
-                "port_errors": self.port_errors, "heard": heard}
+                "port_errors": self.port_errors, "heard": heard, "masters": masters}
 
 
 class Poller:
@@ -263,8 +267,10 @@ class Poller:
     """
 
     def __init__(self, label: str, poll, period_s: float = 2.0, lost_after: int = 2, log_path=None,
-                 restart_key: str | None = None, describe=None, clock=time.time_ns, simulated: bool = False):
+                 restart_key: str | None = None, describe=None, clock=time.time_ns, simulated: bool = False, judge=None):
         self.label, self.poll, self.period_s, self.lost_after = label, poll, period_s, lost_after
+        self.judge = judge                     # judge(answer) -> a state other than ok, or None
+        self.own_row_only = False              # True: its clock is judged in its own row, no ClockCheck is added
         self.log_path = Path(log_path) if log_path else None
         self.restart_key, self.describe, self.clock, self.simulated = restart_key, describe, clock, simulated
         self.closers: list = []
@@ -286,6 +292,7 @@ class Poller:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=5)
+        self.state = "stopped"
         for close in self.closers:
             close()
 
@@ -303,8 +310,12 @@ class Poller:
             reply = self.poll()
             self.rtt_ms = round(1000 * (time.monotonic() - t0), 2)
             self.last, self.error, self.fails_run, self._last_ok, self.state = reply, None, 0, time.monotonic(), OK
-            if isinstance(reply.get("utc_ns"), int):
+            if "clock_offset_ms" in reply:         # measured inside the poll, around the one exchange that matters
+                self.clock_offset_ms = reply["clock_offset_ms"]
+            elif isinstance(reply.get("utc_ns"), int):
                 self.clock_offset_ms = round((reply["utc_ns"] - (t0_ns + self.clock()) / 2) / 1e6, 2)
+            if self.judge:
+                self.state = self.judge(reply) or OK
             if self.restart_key:
                 identity = reply.get(self.restart_key)
                 if self._identity is not None and identity != self._identity:
@@ -329,7 +340,9 @@ class Poller:
 
     def snapshot(self) -> dict:
         age = None if self._last_ok is None else round(time.monotonic() - self._last_ok, 1)
-        if self.state == OK:
+        if self.describe and self.own_row_only and self.last is not None and self.state not in ("lost", "stopped", "waiting"):
+            detail = self.describe(self.last)
+        elif self.state == OK:
             detail = f"round trip {self.rtt_ms:.0f} ms"
             if self.clock_offset_ms is not None:
                 detail += f"; its clock {self.clock_offset_ms:+.1f} ms against this one"
@@ -440,7 +453,7 @@ def add_clock_checks(board: "Board", limit_ms: float = 50.0) -> list[str]:
     The reference is the poller that asks the bus master (the rig's time source) when the board has
     one: that poller is checked against this computer, every other one against it. Without it,
     every poller is checked against this computer. Returns the names added."""
-    pollers = {n: s for n, s in board.sources.items() if isinstance(s, Poller)}
+    pollers = {n: s for n, s in board.sources.items() if isinstance(s, Poller) and not s.own_row_only}
     ref_name, reference = next(((n, s) for n, s in pollers.items() if getattr(s, "time_reference", False)), (None, None))
     added = []
     for name, poller in pollers.items():
@@ -452,6 +465,53 @@ def add_clock_checks(board: "Board", limit_ms: float = 50.0) -> list[str]:
             board.add(title, ClockCheck(title, poller, against, limit_ms))
             added.append(title)
     return added
+
+
+def node_time_link(bus, node: str, address: int, log_path=None, period_s: float = 5.0, max_mark_age_s: float = 5.0,
+                   limit_ms: float = 50.0, clock=time.time_ns, **kwargs) -> Poller:
+    """Poller that follows one logger node's time: are time marks arriving, and what UTC does the node
+    hold now compared with this computer's clock.
+
+    A logger's clock is not set. The node keeps (own clock, UTC) pairs from the bus master's time marks,
+    writes them into its run files, and its samples are placed in UTC from them. This poll does the
+    same conversion live: STATUS gives the node's clock now, TIME_REPORT the latest pairs, and the
+    node's UTC "now" is compared with this computer's clock at the middle of the STATUS exchange.
+    State: ``ok``; ``time off`` beyond ``limit_ms``; lost when the node does not answer, holds no pair,
+    or its latest time mark is older than ``max_mark_age_s``.
+    """
+    from .timesync import fit_clock
+
+    def poll() -> dict:
+        t0 = clock()
+        status = bus.request_json(address, Msg.STATUS)
+        t1 = clock()
+        pairs = [tuple(p) for p in bus.request_json(address, Msg.TIME_REPORT)["pairs"]]
+        if not pairs:
+            raise IOError("the node holds no time mark: nothing has timed it since it started")
+        local, utc = pairs[-1]
+        age = max((status["local_us"] - local) / 1e6, 0.0)
+        if age > max_mark_age_s:
+            raise IOError(f"no time mark for {age:.0f} s: the node is not being timed (is there a bus master sending them?)")
+        fit = fit_clock(pairs) if len(pairs) >= 2 else {}
+        node_utc = utc + (status["local_us"] - local) * 1000
+        return {"clock_offset_ms": round((node_utc - (t0 + t1) / 2) / 1e6, 2), "uncertainty_ms": round((t1 - t0) / 2e6, 2),
+                "mark_age_s": round(age, 2), "time_pairs": status.get("time_pairs"), "node_state": status.get("state"),
+                "start_unsynced": status.get("start_unsynced"), "rate_error_ppm": fit.get("rate_error_ppm"),
+                "residual_rms_us": fit.get("residual_rms_us"), "latest_pair": [local, utc]}
+
+    def describe(r: dict) -> str:
+        text = (f"time mark {r['mark_age_s']:.1f} s ago; node UTC {r['clock_offset_ms']:+.1f} ms against this computer, "
+                f"uncertain by {r['uncertainty_ms']:.1f} ms")
+        if r["rate_error_ppm"] is not None:
+            text += f"; node clock rate {r['rate_error_ppm']:+.1f} ppm, fit residual {r['residual_rms_us']:.0f} µs"
+        return text + ("; RUN STARTED WITHOUT TIME MARKS" if r.get("start_unsynced") else "")
+
+    def judge(r: dict):
+        return "time off" if abs(r["clock_offset_ms"]) > limit_ms + r["uncertainty_ms"] else None
+
+    link = Poller(f"time: {node}", poll, period_s, log_path=log_path, describe=describe, judge=judge, clock=clock, **kwargs)
+    link.own_row_only = True
+    return link
 
 
 class _DirectDoor:
@@ -534,6 +594,18 @@ class Board:
     def add(self, name: str, source) -> "Board":
         self.sources[name] = source.start()
         return self
+
+    def remove(self, name: str) -> None:
+        """Stop and drop a source, and any clock check that used it."""
+        source = self.sources.pop(name, None)
+        if source is None:
+            return
+        source.stop()
+        self.states.pop(name, None)
+        for other, check in list(self.sources.items()):
+            if isinstance(check, ClockCheck) and source in (check.poller, check.reference):
+                self.sources.pop(other)
+                self.states.pop(other, None)
 
     def start(self) -> "Board":
         if self._thread is None:

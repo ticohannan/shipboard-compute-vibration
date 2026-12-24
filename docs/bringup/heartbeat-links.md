@@ -7,6 +7,8 @@ Goal: show that the three background heartbeats, the time check built on them an
 | `rs485: pi heard by laptop` | The laptop's RS485 adapter, as a listening station, hears the Pi's time marks |
 | `rs485: laptop heard by pi` | The Pi gets answers to the heartbeat it sends to the laptop's adapter (read from the Pi over the LAN) |
 | `LAN: test PC agent` | The test PC agent answers its heartbeat call |
+| `bus roles` | Which of laptop and Pi is RS485 master, and signs of two masters or none (`docs/bringup/bus-roles.md`) |
+| `time: <node>` | A logger is receiving time marks, and the UTC it holds against the laptop's clock |
 | `time: bus master against this computer` | The Pi's clock, as its heartbeat report carries it, against the laptop's |
 | `time: test PC agent against bus master` | The test PC's clock against the Pi's, both as their heartbeats carry them |
 
@@ -17,7 +19,7 @@ Stages 1 and 2 need no rig. Stage 3 needs two USB serial adapters. Stages 4 to 6
 ## 1. Without hardware, on any computer
 
 1. `python -m pytest host/tests/test_heartbeat.py -q`: 12 tests pass. On Windows the pseudo-terminal test is skipped (11 pass, 1 skipped).
-2. Open `host/laptop/orchestration.ipynb` with `SIMULATE = True` and run sections 1 to 4. Section 4.1 shows two rows marked *(simulated)*; both turn `OK` within about 3 s.
+2. Open `host/laptop/orchestration.ipynb` with `SIMULATE = True` and run sections 1 to 4. Section 4.1 shows the rows `bus roles`, the two `rs485` rows and one `time:` row per node, marked *(simulated)*; all turn `OK` within about 6 s (the `time:` rows at their second poll).
 3. Run section 10 up to the heartbeat cell: a third row `LAN: test PC agent` appears with the run name and "no burst running". Two `time:` rows appear with it, both `OK` and near 0 ms (one computer, one clock). Start the burst (section 10.2) and the agent's row changes to "burst running" with counts.
 4. Run section 11.4: the go / no-go table has one `status:` line per row of the board, all passing.
 5. Run section 12: the board is shown again, and the last cell lists every change of link state from the session log.
@@ -153,7 +155,7 @@ From general practice with shared serial lines, USB adapters and Windows compute
 - The Pi does not itself poll the test PC; that link is watched from the laptop only.
 - The Teensy nodes get no dedicated heartbeat: their state comes from the Pi's status poll every 10 s, which the `bus_peers` report includes.
 - A heartbeat to a station that is absent costs 0.15 s of bus time every 2 s (*calculated* 7.5 %): remove the laptop's address from the Pi's `heartbeat_addresses` when its adapter is not on the line.
-- The time check is limited by the round trip of each poll and covers the Pi, the laptop and the test PC, not the Teensy clocks.
+- The time checks are limited by the round trip of each poll: about a millisecond on the LAN (*assumed*), about 10 ms for a logger reached over the serial line (*calculated*, orchestration.md section 8). They show that timing is alive and not grossly off, not how good it is.
 - The board shows link state, not sensor data.
 
 Prepared with assistance from AI.

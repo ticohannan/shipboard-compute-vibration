@@ -15,6 +15,12 @@ uses the bus.
   The orchestration laptop is such a station once it has handed the bus over: its adapter stays
   on the line and answers (rigkit.heartbeat.BusListener).
 
+The service has a role. As ``master`` it does all of the above. As ``slave`` it sends nothing of
+its own: no time marks, polls or heartbeats, and frames from the TCP door are not put on the bus.
+It stays on the line as a station, and its node answers frames addressed to it, so another
+computer (the orchestration laptop on the bench) can be the master. ``set_role`` switches;
+``state`` reports the role and what the service hears, including signs of a second master.
+
 Frames are never interleaved: a request holds the bus until its reply arrives or the wait runs
 out, and time marks go out only between requests.
 """
@@ -58,10 +64,25 @@ class BusService:
         self._heartbeats = 0
         if node is not None:
             node.extra_tests["bus_peers"] = lambda args: self.peer_report()
+            node.extra_tests["bus_state"] = lambda args: self.state()
+        self.role = "master"
+        self.role_since_utc_ns = clock()
+        self.role_file: Path | None = None       # when set, the role is kept here across restarts
+        self.conflict_window_s = 10.0            # a foreign request counts as a present conflict this long
+        self.foreign: dict[int, dict] = {}       # as master: requests heard from other stations (a second master)
+        self.masters_heard: dict[int, dict] = {}  # as slave: stations heard sending requests
+        self.line = {"echoes": 0, "late_replies": 0, "frame_errors": 0, "answered_as_slave": 0, "refused_as_slave": 0}
+        self._sniffer = FrameReader()
+        self._sent: list[bytes] = []             # the latest frames written, to tell an echoing adapter from a second master
 
     # ---- lifecycle ---------------------------------------------------------------------
     def start(self) -> "BusService":
-        targets = [self._serve]
+        if self.role_file and self.role_file.exists():
+            try:
+                self.role = json.loads(self.role_file.read_text(encoding="utf-8"))["role"]
+            except (OSError, ValueError, KeyError):
+                pass
+        targets = [self._serve, self._listen_loop]
         if self.sync_period_s:
             targets.append(self._sync_loop)
         if self.status_log and self.status_addresses:
@@ -80,22 +101,121 @@ class BusService:
             t.join(timeout=3)
         self._server.close()
 
+    # ---- role ------------------------------------------------------------------------------
+    def set_role(self, role: str) -> dict:
+        """Become ``master`` or ``slave``. Waits for an exchange in progress to end, so the line is
+        quiet when this returns with ``slave``."""
+        if role not in ("master", "slave"):
+            raise ValueError("role must be 'master' or 'slave'")
+        with self._bus_lock:
+            changed = role != self.role
+            if changed:
+                self.role, self.role_since_utc_ns = role, self.clock()
+                self.foreign, self.masters_heard = {}, {}
+                self._sniffer = FrameReader()
+                try:
+                    self.transport.read(0)        # what the previous master sent last is not a conflict
+                except OSError:
+                    pass
+        if changed:
+            self._log({"utc_ns": self.clock(), "address": self.address, "event": f"role {role}"})
+            if self.role_file:
+                try:
+                    self.role_file.parent.mkdir(parents=True, exist_ok=True)
+                    self.role_file.write_text(json.dumps({"role": role, "utc_ns": self.role_since_utc_ns}), encoding="utf-8")
+                except OSError:
+                    pass
+        return self.state()
+
+    def _write(self, raw: bytes) -> None:
+        self._sent = (self._sent + [raw])[-8:]
+        self.transport.write(raw)
+
+    def _stray(self, data: bytes) -> None:
+        """Bytes that arrived outside an exchange of this service. Call with the bus lock held."""
+        if not data:
+            return
+        for frame in self._sniffer.feed(data):
+            self._on_stray(frame)
+        self.line["frame_errors"] += self._sniffer.errors
+        self._sniffer.errors = 0
+
+    def _on_stray(self, frame: Frame) -> None:
+        now = self.clock()
+        if frame.is_reply:
+            self.line["late_replies"] += 1
+            return
+        if self.role == "master":
+            if frame.encode() in self._sent:      # this service's own frame coming back: an adapter that echoes
+                self.line["echoes"] += 1
+                return
+            seen = self.foreign.setdefault(frame.src, {"frames": 0, "first_utc_ns": now})
+            if seen["frames"] == 0:
+                self._log({"utc_ns": now, "address": frame.src, "event": "request from another master heard"})
+            seen["frames"] += 1
+            seen["last_utc_ns"] = now
+            return
+        seen = self.masters_heard.setdefault(frame.src, {"frames": 0})
+        seen["frames"] += 1
+        seen["last_utc_ns"] = now
+        if self.node and frame.dst in (self.address, BROADCAST):
+            reply = self.node.handle(frame)
+            if reply is not None and frame.dst == self.address:
+                time.sleep(0.001)                 # let the master's transceiver release the line
+                self.transport.write(reply.encode())
+                self.line["answered_as_slave"] += 1
+
+    def _listen_loop(self) -> None:
+        """Reads the line between exchanges: as slave to answer the master, as master to notice another one."""
+        while not self._stop.wait(0.01):
+            with self._bus_lock:
+                try:
+                    self._stray(self.transport.read(0.02 if self.role == "slave" else 0))
+                except OSError:
+                    pass
+
+    def state(self) -> dict:
+        """Role, and what this service hears on the line. ``conflict`` names a second master when there is one."""
+        now = self.clock()
+
+        def recent(table):
+            return {str(a): {"frames": v["frames"], "age_s": round((now - v["last_utc_ns"]) / 1e9, 1)}
+                    for a, v in sorted(table.items()) if "last_utc_ns" in v}
+
+        foreign, masters = recent(self.foreign), recent(self.masters_heard)
+        conflict = None
+        if self.role == "master":
+            live = [a for a, v in foreign.items() if v["age_s"] <= self.conflict_window_s]
+            if live:
+                conflict = f"requests from address {', '.join(live)} heard while this station is master"
+        else:
+            live = [a for a, v in masters.items() if v["age_s"] <= self.conflict_window_s]
+            if len(live) > 1:
+                conflict = f"more than one master heard: addresses {', '.join(live)}"
+        return {"utc_ns": now, "role": self.role, "role_since_utc_ns": self.role_since_utc_ns, "address": self.address,
+                "baud": self.baud, "conflict": conflict, "foreign_requests": foreign, "masters_heard": masters,
+                "line": dict(self.line), "sync_sent": self.stats["sync_sent"], "requests": self.stats["requests"],
+                "no_reply": self.stats["no_reply"], "clients": self.stats["clients"],
+                "heartbeat_addresses": list(self.heartbeat_addresses), "peers": self.peer_report()["peers"]}
+
     # ---- time marks ------------------------------------------------------------------------
     def send_time_mark(self) -> None:
         """One sync pair. The follow-up carries the time at which the sync frame's last byte left:
         the system clock just before the write, plus the frame's length on the line."""
         with self._bus_lock:
+            if self.role != "master":
+                return
             self._sync_id = (self._sync_id + 1) & 0xFFFF
             self._seq = (self._seq + 1) & 0xFF
             sync = Frame(BROADCAST, self.address, self._seq, Msg.TIME_SYNC, struct.pack("<H", self._sync_id)).encode()
             local_before = self.node.local_us() if self.node else 0
             t_write = self.clock()
-            self.transport.write(sync)
+            self._write(sync)
             utc_at_end = t_write + int(len(sync) * 10 / self.baud * 1e9)
             self._seq = (self._seq + 1) & 0xFF
             follow = Frame(BROADCAST, self.address, self._seq, Msg.TIME_FOLLOWUP,
                            struct.pack("<HQ", self._sync_id, utc_at_end)).encode()
-            self.transport.write(follow)
+            self._write(follow)
             self.stats["sync_sent"] += 1
         if self.node:   # this computer's own node keeps the same pairs, for its run file
             self.node._pairs = (self.node._pairs + [(local_before, t_write)])[-64:]
@@ -129,8 +249,11 @@ class BusService:
         if frame.dst == self.address:
             return out
         with self._bus_lock:
-            self.transport.read(0)            # drop stale bytes
-            self.transport.write(raw)
+            if self.role != "master":         # a slave puts nothing of its own on the line
+                self.line["refused_as_slave"] += 1
+                return b""
+            self._stray(self.transport.read(0))   # what arrived since the last exchange
+            self._write(raw)
             if frame.dst == BROADCAST:
                 return b""
             reader = FrameReader()
@@ -141,6 +264,7 @@ class BusService:
                     if got.src == frame.dst and got.seq == frame.seq and got.type == (frame.type | REPLY):
                         self.stats["replies"] += 1
                         return got.encode()
+                    self._on_stray(got)
                 if for_client and self._client_gave_up():
                     break
             self.stats["no_reply"] += 1
@@ -206,7 +330,7 @@ class BusService:
     # ---- status log -------------------------------------------------------------------------------
     def _status_loop(self) -> None:
         while not self._stop.wait(self.status_period_s):
-            for addr in self.status_addresses:
+            for addr in self.status_addresses if self.role == "master" else []:
                 self._seq = (self._seq + 1) & 0xFF
                 raw = Frame(addr, self.address, self._seq, Msg.STATUS).encode()
                 reply = self.exchange(raw, wait_s=self.status_reply_wait_s)
@@ -236,7 +360,7 @@ class BusService:
 
     def _heartbeat_loop(self) -> None:
         while not self._stop.wait(self.heartbeat_period_s):
-            for addr in self.heartbeat_addresses:
+            for addr in self.heartbeat_addresses if self.role == "master" else []:
                 try:
                     self.heartbeat(addr)
                 except OSError:

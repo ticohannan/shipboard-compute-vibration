@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import struct
 import threading
 import time
 
@@ -201,6 +202,7 @@ class Bus:
         self._lock = threading.RLock()   # one exchange at a time: background monitors share the bus with the cells
         self.lock = self._lock           # public name: the live collector holds it for one poll at a time
         self.stats = {"requests": 0, "retries": 0, "timeouts": 0, "bytes_out": 0, "bytes_in": 0, "busy_s": 0.0}
+        self.foreign: dict[int, dict] = {}   # requests heard from other stations: a second master on the line
 
     @property
     def crc_errors(self) -> int:
@@ -244,12 +246,31 @@ class Bus:
                         if frame.payload[0] != Status.OK:
                             raise NodeError(frame.payload[0], frame.payload[1:].decode("utf-8", "replace"))
                         return frame.payload[1:]
+                    self._note_foreign(frame)
                 if not data and time.monotonic() >= deadline:
                     break
             if attempt < retries:
                 self.stats["retries"] += 1
         self.stats["timeouts"] += 1
         raise BusError(f"no reply from address {dst} to message 0x{mtype:02X} after {retries + 1} tries")
+
+    def _note_foreign(self, frame: Frame) -> None:
+        if not frame.is_reply and frame.src != self.address:
+            seen = self.foreign.setdefault(frame.src, {"frames": 0})
+            seen["frames"] += 1
+            seen["last"] = time.monotonic()
+
+    def sniff(self) -> None:
+        """Read what is waiting on the line without sending: a master uses this to notice another one."""
+        with self._lock:
+            for frame in self._reader.feed(self.transport.read(0)):
+                self._note_foreign(frame)
+
+    def time_mark(self, sync_id: int, clock=time.time_ns) -> None:
+        """One TIME_SYNC and its TIME_FOLLOWUP from this computer's clock."""
+        with self._lock:
+            self.broadcast(Msg.TIME_SYNC, struct.pack("<H", sync_id & 0xFFFF))
+            self.broadcast(Msg.TIME_FOLLOWUP, struct.pack("<HQ", sync_id & 0xFFFF, clock()))
 
     def request_json(self, dst: int, mtype: int, obj=None, timeout: float | None = None, retries: int | None = None):
         reply = self.request(dst, mtype, json_payload(obj) if obj is not None else b"", timeout, retries)

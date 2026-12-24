@@ -9,6 +9,28 @@
 - appends every node's status to `status.jsonl` every 10 s;
 - sends a heartbeat PING every 2 s to the stations in `heartbeat_addresses` (default: 16, the orchestration laptop's adapter, which stays on the line as a listening station), writes `heartbeat answering` and `heartbeat lost` lines to `status.jsonl`, and reports the tally as self-test `bus_peers`. A station that is not on the line costs 0.15 s of bus time per heartbeat: set `"heartbeat_addresses": []` in `/etc/rig/pi.json` when the laptop's adapter is not connected.
 
+## Looking at it and switching its RS485 role, without a screen on the Pi
+
+The service is either RS485 **master** (runs: it sends the time marks and everything goes through it) or **slave** (bench: the laptop is master, the Pi only answers). The role is kept across restarts in `bus_role.json` in the data folder; the first start is as master.
+
+From a browser on the orchestration laptop: `http://<pi address>:5480`. The page reloads every 2 s and shows the role, any sign of a second master, the stations the Pi asks with their answers, what to do in words, the steps to switch, and a button.
+
+From an SSH session (`ssh <user>@<pi address>`, then in the repository's `host/pi` folder):
+
+| Command | Does |
+| --- | --- |
+| `python3 rig_pi.py status` | One screen: role, conflict, stations, what to do, steps to switch |
+| `python3 rig_pi.py watch` | The same, redrawn every second; Ctrl-C ends it |
+| `python3 rig_pi.py role slave` | Stops time marks, heartbeats and polls at once; the Pi answers as a station |
+| `python3 rig_pi.py role master` | Starts them again. Refused while another master is still heard on the line |
+| `python3 rig_pi.py time` | GPS, PPS and chrony checks |
+| `journalctl -u rig-pi -f` | The service's own messages |
+| `tail -f /var/lib/rig/status.jsonl` | Status polls, heartbeat loss and return, role changes, a second master heard |
+
+The usual way to switch is the button in notebook section 4.2, which does both computers in the right order. By hand the order is: the old master stops first, the new master starts second. Steps, troubleshooting and tests: `docs/bringup/bus-roles.md`.
+
+Settings in `/etc/rig/pi.json`: `portal_port` (5480; `null` turns the page off), `portal_token` (when set, a role change must carry it; put the same word in `PI_TOKEN` in the notebook), `role` (forces the role at every start; leave unset to keep the last one). Allow TCP 5480 from the test LAN only.
+
 The logic is in `host/rigkit/bridge.py` and `host/rigkit/pinode.py` and is tested in `host/tests/test_pi_service.py` against simulated nodes. It has not yet run on a Pi: the steps below are the plan, with *assumed* pin choices from `host/laptop/configs/bench_example.json`.
 
 ## Setup on the Pi (Raspberry Pi OS)
