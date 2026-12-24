@@ -70,9 +70,10 @@ Bring a printed copy and tick each line. Write the time beside each section; the
 
 ## I. First real run
 
-1. Write the conditions: sea state, heading relative to the waves, speed, engines and generators running, who is on watch at the rig.
+1. Name the person watching the power for this run and write it in the conditions. Write the conditions: sea state, heading relative to the waves, speed, engines and generators running, who is on watch at the rig.
 2. Start (section 12). Check the live page after one minute, five minutes, then every fifteen: link rows, storage left, alarms.
 3. Type a note for every change on board that could matter: course or speed changes, machinery started or stopped, anchoring, someone working near the rig.
+4. Whoever watches the power presses the page's power buttons, or types a note with the word power, UPS, generator or breaker, for every dip, flicker, transfer to battery and generator change, as it happens. Agree before the run who that is and where they can see the UPS and the vessel's panel.
 
 ## J. If something is wrong
 

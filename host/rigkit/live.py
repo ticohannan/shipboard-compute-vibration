@@ -57,7 +57,9 @@ SENSOR_KINDS = {"accelerometer", "imu", "microphone", "temperature", "current"}
 # One-tap buttons on the page for what the operator sees happen (example set; an experiment file sets its
 # own under experiment.operator_buttons, as texts or {"text": ..., "ends_steady": false}).
 OPERATOR_BUTTONS = ["Engine start", "Engine stop", "Generator on", "Generator off", "Course change", "Speed change",
-                    {"text": "Impact felt", "ends_steady": False}, {"text": "People at the rig", "ends_steady": False}]
+                    {"text": "Impact felt", "ends_steady": False}, {"text": "People at the rig", "ends_steady": False},
+                    {"text": "Power dip seen", "ends_steady": False}, {"text": "UPS on battery", "ends_steady": False},
+                    {"text": "Power back to normal", "ends_steady": False}]
 
 DEFAULTS = {
     "status_period_s": 1.0,      # node state and counters

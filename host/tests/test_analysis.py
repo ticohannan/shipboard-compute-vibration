@@ -208,3 +208,29 @@ def test_session_report_is_one_file_with_everything_in_it(made, tmp_path):
     assert "http://" not in text and "https://" not in text and "<script" not in text      # nothing fetched from outside
     assert (folder / "report.json").exists()
     assert report.table_html(None).startswith("<p") and "&lt;b&gt;" in report.page("<b>", [("x", "y")])
+
+
+def test_windows_near_power_events_are_flagged_and_split(made):
+    import pandas as pd
+
+    ds, truth = made
+    levels = analysis.level_table(ds, "acc_0", window_s=4.0, sample_s=1.0)
+    _header, jobs = burst.read_results(ds.folder / "testpc" / "burst.jsonl")
+    joined = analysis.join_jobs(levels, jobs)
+    t0 = float(levels.attrs["t0_utc"])
+    notes = pd.DataFrame({"utc": pd.to_datetime([t0 + 10.0, t0 + 30.0, t0 + 40.0], unit="s", utc=True),
+                          "text": ["UPS on battery", "Course change", "cups put away"]})
+    times = analysis.event_times(notes)
+    assert len(times) == 1 and abs(times[0] - (t0 + 10.0)) < 1e-3      # whole words only: "cups" is not "UPS"
+    assert len(analysis.event_times(notes.iloc[:0])) == 0
+    mixed = notes.assign(source=["operator", "operator", "operator"])
+    mixed.loc[len(mixed)] = [mixed.utc.iloc[0], "Kernel-Power: restarted without a clean shutdown", "windows"]
+    assert len(analysis.event_times(mixed)) == 1 and len(analysis.event_times(mixed, source=None)) == 2
+    near = analysis.flag_windows(joined, times, before_s=2.0, after_s=6.0)
+    assert list(near.t_s[near.near_event]) == [8.0, 12.0]              # the stretch 8 s to 16 s touches two windows
+    split = analysis.split_by_flag(near)
+    assert split["flagged"]["windows"] == 2 and split["other"]["windows"] == len(levels) - 2
+    assert split["flagged"]["jobs"] + split["other"]["jobs"] == truth["jobs"]
+    assert split["flagged"]["failed"] + split["other"]["failed"] == len(truth["failed_times_s"])
+    none = analysis.split_by_flag(analysis.flag_windows(joined, []))
+    assert none["flagged"]["jobs"] == 0 and np.isnan(none["flagged"]["failed_share"])

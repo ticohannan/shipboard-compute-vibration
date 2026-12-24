@@ -91,7 +91,7 @@ Lights for the cameras take their current from the supply through their own fuse
 
 ## 8. Power quality
 
-A supply dip can cause an error in the computer under test that looks like the effect being studied. Put that computer behind its own UPS (sine-wave output) and the instruments behind another, so that neither disturbs the other and the loggers do not restart. Note in the run's conditions when large loads on the same supply switch.
+A supply dip can cause an error in the computer under test that looks like the effect being studied. Put that computer behind its own UPS (sine-wave output) and the instruments behind another, so that neither disturbs the other and the loggers do not restart. The rig does not measure the line voltage, and a UPS's own readings may not be available, so someone watches the supply during a run and enters what they see: the live page has buttons for it ("Power dip seen", "UPS on battery", "Power back to normal", "Generator on", "Generator off"), and a typed note with the word power, UPS, generator or breaker counts the same. `analysis.event_times`, `flag_windows` and `split_by_flag` then count the test computer's failures near those times apart from the rest (notebook section 13.7).
 
 ## 9. Bench test: does a loop or a noisy supply reach the sensors?
 

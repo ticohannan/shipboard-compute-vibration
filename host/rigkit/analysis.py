@@ -6,6 +6,8 @@ and how vibration passes from one place on the structure to another.
     joined = analysis.join_jobs(levels, jobs)                          # the test PC's jobs counted into the windows
     by_level = analysis.failure_rate_by_level(joined, "rms", bins=4)   # error rate per level class, with intervals
     analysis.compare_extremes(by_level)                                # top class against bottom class
+    near = analysis.flag_windows(joined, analysis.event_times(ds.marks()))   # windows near power events noted by a person
+    analysis.split_by_flag(near)                                       # failures near those events and away from them
     analysis.before_events(ds, "acc_0", error_times)                   # level just before errors against any other time
     tr = analysis.transmissibility(ds, "acc_0", "acc_1", seconds=60)   # gain, phase and coherence against frequency
     analysis.resonances(tr, "x")
@@ -125,6 +127,60 @@ def join_jobs(levels, jobs, ok: str = "ok"):
         np.add.at(bad, k[inside & (jobs["outcome"].to_numpy() != ok)], 1)
     out["jobs"], out["failed"] = done, bad
     out.attrs.update(levels.attrs)
+    return out
+
+
+POWER_WORDS = ("power", "ups", "generator", "breaker")     # words that make a note a power event
+
+
+def event_times(notes, words=POWER_WORDS, source: str | None = "operator") -> np.ndarray:
+    """UTC seconds of the notes whose text holds one of ``words`` as a whole word, any case.
+
+    ``notes`` is a table with ``utc`` and ``text`` columns: ``Dataset.marks()`` or a conditions log's
+    ``operations()``. With the default words it picks out what the people watching the supply entered
+    (a dip, the UPS on battery, a generator switched). When the table has a ``source`` column, only
+    rows whose source starts with ``source`` count, so that a Windows event or an alarm whose text
+    happens to hold one of the words is not taken for a person's note; ``source=None`` takes all rows."""
+    import re
+
+    import pandas as pd
+
+    if notes is None or not len(notes):
+        return np.array([], dtype="float64")
+    pattern = re.compile(r"\b(" + "|".join(re.escape(w) for w in words) + r")\b", re.IGNORECASE)
+    hit = notes["text"].fillna("").map(lambda t: bool(pattern.search(str(t))))
+    if source is not None and "source" in notes.columns:
+        hit &= notes["source"].fillna("").astype(str).str.startswith(source)
+    utc = pd.to_datetime(notes.loc[hit, "utc"], utc=True)
+    return np.sort((utc - pd.Timestamp(0, tz="UTC")).dt.total_seconds().to_numpy(dtype="float64"))
+
+
+def flag_windows(levels, times_utc, before_s: float = 5.0, after_s: float = 30.0, column: str = "near_event"):
+    """Add a true/false column: the window overlaps the stretch from ``before_s`` before to ``after_s``
+    after one of ``times_utc``. The stretch is *assumed*: a person's note comes some seconds after what
+    it describes, and a supply disturbance can show in the computer for a while afterwards."""
+    out = levels.copy()
+    window = float(levels.attrs.get("window_s") or (np.median(np.diff(levels["t_s"])) if len(levels) > 1 else 1.0))
+    starts = out["t_s"].to_numpy(dtype="float64") + float(levels.attrs["t0_utc"])
+    flag = np.zeros(len(out), dtype=bool)
+    for t in np.asarray(times_utc, dtype="float64"):
+        flag |= (starts < t + after_s) & (starts + window > t - before_s)
+    out[column] = flag
+    out.attrs.update(levels.attrs)
+    return out
+
+
+def split_by_flag(joined, column: str = "near_event", confidence: float = 0.95) -> dict:
+    """Jobs and failures inside and outside the flagged windows of a table from ``join_jobs``.
+
+    Says how much of the failure count sits near the flagged events. It does not say the events caused
+    them; with few flagged windows the interval is wide."""
+    out = {}
+    for name, part in (("flagged", joined[joined[column]]), ("other", joined[~joined[column]])):
+        jobs, failed = int(part["jobs"].sum()), int(part["failed"].sum())
+        lo, hi = wilson(failed, jobs, confidence) if jobs else (np.nan, np.nan)
+        out[name] = {"windows": int(len(part)), "jobs": jobs, "failed": failed,
+                     "failed_share": failed / jobs if jobs else np.nan, "share_low": lo, "share_high": hi}
     return out
 
 
