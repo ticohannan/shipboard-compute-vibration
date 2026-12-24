@@ -792,5 +792,188 @@
       "rotation_deg": null,
       "basis": "size is an example value, not measured; position and angles on the platform are set per trial"
     }
+  },
+  "power": {
+    "sources": {
+      "mains": {
+        "type": "ac",
+        "volts": 120,
+        "rating_a": 15,
+        "earthed": true,
+        "basis": "assumed: one 15 A receptacle circuit, one power strip for the whole rig"
+      },
+      "ups_pc": {
+        "type": "ac",
+        "volts": 120,
+        "rating_a": 8,
+        "earthed": true,
+        "behind": "mains",
+        "basis": "assumed: sine-wave UPS for the test PC alone"
+      },
+      "ups_instruments": {
+        "type": "ac",
+        "volts": 120,
+        "rating_a": 3,
+        "earthed": true,
+        "behind": "mains",
+        "basis": "assumed: small UPS for the instruments"
+      },
+      "rail_5v": {
+        "type": "dc",
+        "volts": 5.0,
+        "rating_a": 3.0,
+        "earthed": false,
+        "behind": "ups_instruments",
+        "basis": "assumed: one regulated 5 V supply whose output is not connected to earth"
+      },
+      "pi_supply": {
+        "type": "dc",
+        "volts": 5.0,
+        "rating_a": 5.0,
+        "earthed": false,
+        "behind": "ups_instruments",
+        "basis": "5 V, 5 A over USB-C with Power Delivery (docs/hardware/raspberry-pi-5.md); not earthed: assumed"
+      },
+      "supply_24v": {
+        "type": "dc",
+        "volts": 24.0,
+        "rating_a": 0.1,
+        "earthed": false,
+        "behind": "ups_instruments",
+        "basis": "assumed: small 24 V adapter for the current transducer"
+      },
+      "laptop_charger": {
+        "type": "dc",
+        "volts": 20.0,
+        "rating_a": null,
+        "earthed": true,
+        "behind": "mains",
+        "basis": "assumed: charger with an earthed plug"
+      }
+    },
+    "loads": {
+      "test_pc": {
+        "source": "ups_pc",
+        "into": "power cord",
+        "typical_a": null,
+        "peak_a": 6.0,
+        "basis": "assumed"
+      },
+      "switch": {
+        "source": "ups_instruments",
+        "into": "its adapter",
+        "typical_a": 0.03,
+        "peak_a": 0.05,
+        "basis": "assumed: unmanaged gigabit switch"
+      },
+      "teensy_a": {
+        "source": "rail_5v",
+        "into": "VIN",
+        "fuse_a": 0.5,
+        "typical_a": 0.15,
+        "peak_a": 0.3,
+        "basis": "assumed; measure. VIN needs the VUSB-VIN pads cut (docs/hardware/teensy41.md)"
+      },
+      "teensy_b": {
+        "source": "rail_5v",
+        "into": "VIN",
+        "fuse_a": 0.5,
+        "typical_a": 0.15,
+        "peak_a": 0.3,
+        "basis": "assumed; measure"
+      },
+      "case_lights": {
+        "source": "rail_5v",
+        "into": "light rail",
+        "fuse_a": 0.5,
+        "typical_a": 0.16,
+        "peak_a": 0.16,
+        "basis": "calculated: 8 LEDs at 20 mA (assumed)"
+      },
+      "pi": {
+        "source": "pi_supply",
+        "into": "USB-C",
+        "typical_a": 0.8,
+        "peak_a": 5.0,
+        "basis": "peak: docs/hardware/raspberry-pi-5.md; typical assumed"
+      },
+      "ct_test_pc": {
+        "source": "supply_24v",
+        "into": "SUPPLY +/-",
+        "typical_a": 0.025,
+        "peak_a": 0.025,
+        "basis": "docs/bringup/cr4110-teensy41.md"
+      },
+      "laptop": {
+        "source": "laptop_charger",
+        "into": "charging port",
+        "basis": "assumed"
+      }
+    },
+    "grounds": [
+      {
+        "between": [
+          "pi",
+          "teensy_a"
+        ],
+        "at": "RS485 reference wire",
+        "state": "joined",
+        "basis": "XY-485 modules are not isolated (docs/hardware/xy-485.md)"
+      },
+      {
+        "between": [
+          "ct_test_pc",
+          "teensy_b"
+        ],
+        "at": "CR4110 OUTPUT -",
+        "state": "joined",
+        "basis": "docs/bringup/cr4110-teensy41.md"
+      },
+      {
+        "between": [
+          "laptop",
+          "pi"
+        ],
+        "at": "laptop's USB RS485 adapter",
+        "state": "joined",
+        "basis": "assumed: adapter not isolated"
+      },
+      {
+        "between": [
+          "teensy_a",
+          "test_pc"
+        ],
+        "at": "sensor boards mounted in the case",
+        "state": "open",
+        "basis": "insulating mounts"
+      },
+      {
+        "between": [
+          "teensy_b",
+          "test_pc"
+        ],
+        "at": "sensor boards mounted in the case",
+        "state": "open",
+        "basis": "insulating mounts"
+      },
+      {
+        "between": [
+          "laptop",
+          "test_pc"
+        ],
+        "at": "camera bodies mounted in the case",
+        "state": "open",
+        "basis": "insulating mounts; unshielded Ethernet cable"
+      },
+      {
+        "between": [
+          "laptop",
+          "teensy_a"
+        ],
+        "at": "USB cable to a logger",
+        "state": "open",
+        "basis": "unplugged during runs"
+      }
+    ]
   }
 }

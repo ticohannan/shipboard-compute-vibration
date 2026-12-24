@@ -220,6 +220,9 @@ def validate(cfg: dict, lib: Library) -> list[str]:
     from .frames import validate_frames
 
     problems += validate_frames(cfg)
+    from .power import validate_power
+
+    problems += validate_power(cfg)
     return problems
 
 

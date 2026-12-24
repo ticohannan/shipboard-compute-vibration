@@ -134,7 +134,7 @@ firmware/teensy/servo_swing/  swings an arm on a servo as a sine, for the swing-
 
 ## 5. Configuration file
 
-One JSON file per experiment, schema `rigkit.experiment/1`, with five sections.
+One JSON file per experiment, schema `rigkit.experiment/1`, with five sections, and optional `frames` (section 9.5) and `power` sections.
 
 | Section | Holds |
 | --- | --- |
@@ -143,6 +143,7 @@ One JSON file per experiment, schema `rigkit.experiment/1`, with five sections.
 | `links` | Connections between nodes. Ethernet: station IP addresses. RS485: baud rate and, per station, address, port, transceiver and whether its 120 Ω termination is on |
 | `buses` | Sensor buses inside one node: type (I2C, SPI, I2S, 1-Wire, UART, USB), board port or explicit pins, clock or baud rate |
 | `devices` | Each sensor: part, bus, I2C address or strap, extra pins (chip select, PPS, analog input), passive components, settings, data stream, calibration, location |
+| `power` (optional) | Supplies (`sources`: type, volts, rating, earthed or not, what each sits behind), what each feeds (`loads`: source, where it goes in, fuse, typical and peak current) and the ground connections outside the supply wiring (`grounds`: between which two names, where, joined or open) |
 
 A device entry, shortened:
 
@@ -179,6 +180,9 @@ Points of the design:
 - no pin has two users, except several devices on one shared bus. Port overlaps are found this way: moving an IIS3DWB to `SPI1` on Teensy A is refused because its MISO is pin 1, which the RS485 transceiver uses as `Serial1` TX;
 - every used pin is on the board's header;
 - RS485 addresses are unique and exactly two stations have termination on; LAN addresses are unique.
+- in a `power` section: every load's source exists, no fuse is below its load's peak current, and no source is loaded above its rating.
+
+`rigkit.power` works on the same section without hardware: `budget` adds up each source's loads, `ground_groups` lists which grounds are joined and whether each group reaches earth, `ground_loops` names every connection that closes a ring, and `open_grounds` lists the connections that must stay open, marking those whose closing would make a loop. `report_text` prints all of it. Rules and a bench test: [../bringup/power-grounding-rs485.md](../bringup/power-grounding-rs485.md).
 
 ### Editing
 
@@ -791,9 +795,10 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Live collector, dashboard page, replay, marks | Version 1 | 21 tests: simulated nodes, the firmware's node code during a run, a silent test PC, recorded files | No |
 | Camera feed and recording with read-time stamps | Version 1 | Synthetic frames | No |
 | Reduced live signal and preview (section 13.1) | Version 1, in firmware and Python node | 12 tests on both | No |
+| Power section: budget, ground groups and loops, open connections | Version 1 | 7 tests on the example configuration | No rig wired to such a plan yet |
 | Faster bulk path for Teensy data | No | | |
 
-The checks for the first runs on hardware, stage by stage, are in [../bringup/orchestration-first-runs.md](../bringup/orchestration-first-runs.md). Next steps, in order: bench bring-up of `rig_node` on one Teensy with the laptop as bus master; the Pi service on the Pi with GPS; the agent on the test PC with a reference pass and a diagnostics snapshot; a full dry run on the bench.
+The checks for the first runs on hardware, stage by stage, are in [../bringup/orchestration-first-runs.md](../bringup/orchestration-first-runs.md). The checklist for starting the whole chain on board is [../bringup/vessel-startup-checklist.md](../bringup/vessel-startup-checklist.md). Next steps, in order: bench bring-up of `rig_node` on one Teensy with the laptop as bus master; the Pi service on the Pi with GPS; the agent on the test PC with a reference pass and a diagnostics snapshot; a full dry run on the bench.
 
 ## 18. Open questions
 
