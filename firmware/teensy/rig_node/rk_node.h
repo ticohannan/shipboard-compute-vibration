@@ -124,8 +124,32 @@ class Node {
   void faultRun();
   int capture(const char *device, uint32_t durationMs);
   int peek(const char *device);
+
+  // Reduced live signal. A few streams at a time: while a run records, every `every` samples give
+  // one reduced sample into a small ring, and the LIVE message hands the ring's contents out. It
+  // costs a few additions per sample in the main loop, never touches the sampling interrupt or the
+  // card, and a stream nobody has read for LIVE_STALE_US is switched off again.
+  // int16 streams are reduced by a three-stage integrator-comb filter (three running means in a row,
+  // in wrapping 64-bit integers), which keeps strong lines above the reduced band from folding into
+  // it at nearly full height, as a single mean would let them. Other streams use a single mean.
+  static const int LIVE_SLOTS = 6, LIVE_RING = 192, LIVE_HEAD = 24, LIVE_REPLY = 1000;
+  static const uint64_t LIVE_STALE_US = 5000000;
+  struct Live {
+    int stream;                 // -1: slot free
+    uint16_t every, have, head, count;
+    bool lost;                  // ring overflowed since the last read
+    uint64_t accStartUs, newestUs, lastReadUs;
+    bool cic;                   // three-stage filter (int16 streams); otherwise a plain mean in acc
+    uint8_t settle;             // filter outputs still to discard after a start
+    double acc[8];
+    uint64_t integ[3][8], comb[3][8];
+    float ring[LIVE_RING][8];   // physical units
+  } live_[LIVE_SLOTS];
+  Live *liveSlot(int si);
+  void liveReset();
+  int live(int si, double rateHz, uint8_t *status);
   int busSpeed();
-  void stats(int si, const uint8_t *data, int nSamples);
+  void stats(int si, const uint8_t *data, int nSamples, uint64_t t0Us = 0, bool feedLive = false);
   int findStream(const char *device);
 };
 

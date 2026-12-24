@@ -7,6 +7,8 @@ The collector polls, each at its own period:
 * PEEK statistics of every enabled sensor (mean, RMS, minimum, maximum of the latest block),
 * the test PC agent's latest diagnostics row,
 * the rows of a link-status board (``rigkit.heartbeat.Board``), when one is given,
+* for sensors whose live signal is switched on, the reduced samples the logger has gathered (LIVE):
+  a waveform at ``live_rate_hz`` and, from the last seconds of it, a spectrum up to half that rate,
 
 and puts each answer into a ``LiveStore`` as one event. The dashboard page (``rigkit.dashboard``)
 and the notebook read the store; ``rigkit.replay`` fills the same store from recorded files.
@@ -38,6 +40,7 @@ from .protocol import Msg
 from .transport import BusError, NodeError
 
 PERIODS_S = [0.25, 0.5, 1.0, 2.0, 4.0, 10.0]     # the choices offered in the menus
+LIVE_RATES_HZ = [10, 25, 50, 100, 200]           # reduced live signal: choices offered in the menus
 SLOW_KINDS = {"temperature", "gps"}              # sensors with at most one new reading a second
 SENSOR_KINDS = {"accelerometer", "imu", "microphone", "temperature", "current"}
 
@@ -49,6 +52,9 @@ DEFAULTS = {
     "bus_share_limit": 0.5,      # above this share of bus time, sensor statistics pause (assumed limit)
     "paused": False,             # True: nothing is polled
     "devices": {},               # device id -> polled or not
+    "live": {},                  # device id -> reduced live signal on or off (all off at the start)
+    "live_rate_hz": 50.0,        # rate the loggers reduce to; the logger picks the nearest it can make
+    "live_period_s": 0.5,        # how often the gathered samples are fetched
 }
 
 
@@ -173,8 +179,14 @@ class Collector:
         self._pc_thread: threading.Thread | None = None
         meta = rig_meta(rig.cfg, rig.lib, rig.remote_nodes())
         self.devices = meta["devices"]
-        self.settings = {**DEFAULTS, "devices": {d: True for d in self.devices}}
-        store.set_meta(**meta, simulated=bool(rig.is_simulated), mode="live", periods_s=PERIODS_S)
+        self.settings = {**DEFAULTS, "devices": {d: True for d in self.devices},
+                         "live": {d: False for d, v in self.devices.items() if v["kind"] not in SLOW_KINDS}}
+        store.set_meta(**meta, simulated=bool(rig.is_simulated), mode="live", periods_s=PERIODS_S,
+                       live_rates_hz=LIVE_RATES_HZ)
+        self._live_on: set[str] = set()                         # sensors the node has been asked to reduce
+        self._clock: dict[str, float] = {}                      # node -> UTC seconds minus its clock, from STATUS
+        self._units: dict[str, str] = {}
+        self._hist: dict[str, tuple] = {}                       # device -> (rate, newest reduced samples, last spectrum time)
         rates = stream_table(rig.cfg, rig.lib).groupby("node")["bytes_per_s"].sum()
         self._write_rate = {n: float(r) * 1.05 for n, r in rates.items()}   # 5 % for block headers, as storage_check
         self._run_start: dict[str, tuple[float, float]] = {}   # node -> (time, free bytes) when it began running
@@ -200,6 +212,16 @@ class Collector:
                     if unknown:
                         raise ValueError(f"unknown devices: {unknown}")
                     new["devices"] = {**new["devices"], **{d: bool(v) for d, v in value.items()}}
+                elif key == "live":
+                    unknown = sorted(set(value) - set(new["live"]))
+                    if unknown:
+                        raise ValueError(f"no live signal for: {unknown}")
+                    new["live"] = {**new["live"], **{d: bool(v) for d, v in value.items()}}
+                elif key == "live_rate_hz":
+                    value = float(value)
+                    if not 1 <= value <= 1000:
+                        raise ValueError("live_rate_hz must be between 1 and 1000")
+                    new[key] = value
                 elif key.endswith("_period_s") and key in DEFAULTS:
                     value = float(value)
                     if not 0.1 <= value <= 3600:
@@ -216,14 +238,24 @@ class Collector:
         self.store.push("settings", **new)
         return new
 
-    def enable(self, *devices, on: bool = True) -> dict:
-        """Switch sensors on or off by id, by node name, or by kind (``enable("microphone", on=False)``)."""
-        picked = {d for d, v in self.devices.items() if d in devices or v["node"] in devices or v["kind"] in devices}
-        missing = [x for x in devices if x not in self.devices and not any(
+    def _pick(self, names) -> set[str]:
+        picked = {d for d, v in self.devices.items() if d in names or v["node"] in names or v["kind"] in names}
+        missing = [x for x in names if x not in self.devices and not any(
             x in (v["node"], v["kind"]) for v in self.devices.values())]
         if missing:
             raise ValueError(f"no device, node or kind named {missing}")
-        return self.set(devices={d: on for d in picked})
+        return picked
+
+    def enable(self, *devices, on: bool = True) -> dict:
+        """Switch sensors on or off by id, by node name, or by kind (``enable("microphone", on=False)``)."""
+        return self.set(devices={d: on for d in self._pick(devices)})
+
+    def enable_live(self, *devices, on: bool = True, rate_hz: float | None = None) -> dict:
+        """Switch the reduced live signal on or off by id, node name or kind; optionally set its rate."""
+        changes = {"live": {d: on for d in self._pick(devices) if d in self.settings["live"]}}
+        if rate_hz is not None:
+            changes["live_rate_hz"] = rate_hz
+        return self.set(**changes)
 
     # ---- thread ----------------------------------------------------------------------------------
     def start(self) -> "Collector":
@@ -288,7 +320,7 @@ class Collector:
             self._busy.popleft()
         return min(sum(b for _, b in self._busy) / window_s, 1.0)
 
-    def _exchange(self, node: str, mtype: int, obj=None, timeout: float | None = None):
+    def _exchange(self, node: str, mtype: int, obj=None, timeout: float | None = None, binary: bool = False):
         bus = self.rig.bus
         if not bus.lock.acquire(timeout=0.05):    # a notebook cell is using the bus: skip this poll
             self._counts["skipped"] += 1
@@ -296,8 +328,8 @@ class Collector:
         t0 = time.monotonic()
         try:
             self._counts["polls"] += 1
-            return bus.request_json(self.rig.addresses[node], mtype, obj, timeout=timeout or self.POLL_TIMEOUT_S,
-                                    retries=0)
+            call = bus.request if binary else bus.request_json
+            return call(self.rig.addresses[node], mtype, obj, timeout=timeout or self.POLL_TIMEOUT_S, retries=0)
         finally:
             self._busy.append((time.monotonic(), time.monotonic() - t0))
             bus.lock.release()
@@ -335,6 +367,72 @@ class Collector:
                 else:
                     self._stats(d)
 
+        for d, on in s["live"].items():
+            node = self.devices[d]["node"]
+            if node in self._down:
+                continue
+            if not on:
+                if d in self._live_on:              # tell the logger once to stop reducing this sensor
+                    self._live_on.discard(d)
+                    self._hist.pop(d, None)
+                    try:
+                        self._exchange(node, Msg.LIVE, json.dumps({"device": d, "rate_hz": 0}).encode(), binary=True)
+                    except (BusError, NodeError, OSError):
+                        pass                        # the logger drops it by itself after a few seconds unread
+                continue
+            if self._is_due(f"live:{d}", s["live_period_s"], now):
+                if over:
+                    self._counts["skipped"] += 1
+                else:
+                    self._live_read(d, s["live_rate_hz"])
+
+    def _live_read(self, device: str, rate_hz: float) -> None:
+        import numpy as np
+
+        from .protocol import unpack_live
+        from .replay import spectrum_bins
+
+        node = self.devices[device]["node"]
+        request = json.dumps({"device": device, "rate_hz": rate_hz}).encode()
+        self._live_on.add(device)
+        for _ in range(3):                          # a full reply means more is waiting
+            try:
+                raw = self._exchange(node, Msg.LIVE, request, binary=True)
+            except NodeError as exc:                # this logger cannot do it, or has no room for one more
+                self._live_on.discard(device)
+                with self._lock:
+                    self.settings = {**self.settings, "live": {**self.settings["live"], device: False}}
+                self.store.push("note", device, text=f"{device}: live signal switched off ({exc})")
+                self.store.push("settings", **self.settings)
+                return
+            except (BusError, OSError, ValueError):
+                self._counts["failed"] += 1
+                return
+            if raw is None:
+                return
+            r = unpack_live(raw)
+            if not r["n"]:
+                return
+            arrival = time.time()
+            offset = self._clock.get(node)
+            t0 = r["t0_us"] / 1e6 + offset if offset is not None else arrival - r["n"] / r["rate_hz"]
+            channels = self.devices[device]["channels"][:r["channels"]]
+            unit = self._units.get(device, "")
+            self.store.push("wave", device, t=t0, rate_hz=r["rate_hz"], unit=unit, channels=channels,
+                            samples=np.round(r["samples"], 6).T, lost=r["lost"])
+            rate, hist, t_spec = self._hist.get(device, (r["rate_hz"], np.zeros((0, r["channels"])), 0.0))
+            if rate != r["rate_hz"] or r["lost"]:
+                hist = np.zeros((0, r["channels"]))
+            hist = np.concatenate([hist, r["samples"]])[-1024:]
+            if arrival - t_spec >= 2.0 and len(hist) >= 64:
+                freq, amp = spectrum_bins(hist, r["rate_hz"], bins=96)
+                self.store.push("spectrum", device, t=t0, unit=unit, channels=channels, freq_hz=np.round(freq, 3),
+                                amp=amp.T)
+                t_spec = arrival
+            self._hist[device] = (r["rate_hz"], hist, t_spec)
+            if not r["full"]:
+                return
+
     def _bus_event(self, s: dict) -> None:
         stats = self.rig.bus.stats
         self.store.push("bus", share=round(self.bus_share(), 3), limit=s["bus_share_limit"],
@@ -352,6 +450,8 @@ class Collector:
         if reply is None:
             return
         self._down.pop(node, None)
+        if reply.get("local_us") is not None:
+            self._clock[node] = time.time() - reply["local_us"] / 1e6
         extra = {}
         free, rate = reply.get("storage_free"), self._write_rate.get(node)
         if reply.get("state") == "running" and free is not None:
@@ -378,6 +478,8 @@ class Collector:
         except (BusError, OSError, ValueError):
             self._counts["failed"] += 1
             return
+        if reply and reply.get("unit"):
+            self._units[device] = reply["unit"]
         if reply and reply.get("n"):
             self.store.push("stats", device, **{k: reply.get(k) for k in ("n", "unit", "channels", "mean", "rms",
                                                                          "min", "max")})

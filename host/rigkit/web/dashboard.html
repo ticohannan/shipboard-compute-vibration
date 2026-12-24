@@ -20,6 +20,7 @@
   --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.4 system-ui, "Segoe UI", sans-serif; }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 12px 20px; }
 h1 { font-size: 20px; margin: 0; font-weight: 600; }
@@ -86,6 +87,7 @@ body.show .grid.nodes, body.show .grid.tiles { grid-template-columns: repeat(aut
     <label>Sensors <select data-set="stats_period_s"></select></label>
     <label>Slow sensors <select data-set="slow_period_s"></select></label>
     <label>Test PC <select data-set="testpc_period_s"></select></label>
+    <label>Live signal <select data-set="live_rate_hz"></select></label>
   </span>
   <span id="replayctl" hidden>
     <label>Speed <select data-set="replay_speed"></select></label>
@@ -226,10 +228,11 @@ function sensorCard(id) {
   const info = (meta.devices || {})[id] || { channels: [], node: "" };
   const el = document.createElement("div"); el.className = "card"; el.dataset.sort = (info.node || "~") + "/" + id;
   const after = [...$("sensors").children].find(c => c.dataset.sort > el.dataset.sort); $("sensors").insertBefore(el, after || null);
-  el.innerHTML = `<h3>${info.label || id} <small>${info.node || ""}</small><span class="spacer"></span><small class="unit"></small><label class="eng tog" style="font-weight:400;font-size:12px;color:var(--ink2)"><input type="checkbox" checked> polled</label></h3><div class="plots"></div>`;
-  const box = el.querySelector("input");
+  el.innerHTML = `<h3>${info.label || id} <small>${info.node || ""}</small><span class="spacer"></span><small class="unit"></small><label class="eng tog" style="font-weight:400;font-size:12px;color:var(--ink2)"><input type="checkbox" checked> polled</label><label class="eng tog sig" style="font-weight:400;font-size:12px;color:var(--ink2)" title="Reduced waveform from the logger while a run records"><input type="checkbox"> signal</label></h3><div class="plots"></div>`;
+  const box = el.querySelector("input"), sig = el.querySelector(".sig input");
   box.addEventListener("change", () => post({ devices: { [id]: box.checked } }));
-  const s = sensors[id] = { el, box, info, t: [], mean: [], rms: [], range: [], trend: null, wave: null, spec: null, last: null };
+  sig.addEventListener("change", () => post({ live: { [id]: sig.checked } }));
+  const s = sensors[id] = { el, box, sig, info, t: [], mean: [], rms: [], range: [], trend: null, wave: null, spec: null, last: null };
   s.trend = new Chart(el.querySelector(".plots"), trendOpt({ alwaysLegend: true }));
   return s;
 }
@@ -243,7 +246,8 @@ function onStats(e) {
 }
 function onWave(e) {
   const s = sensorCard(e.key), plots = s.el.querySelector(".plots");
-  if (!s.wave) { const lab = document.createElement("div"); lab.className = "sub"; lab.textContent = "Waveform, reduced to " + Math.round(e.rate_hz) + " Hz"; plots.appendChild(lab);
+  if (s.waveLab) s.waveLab.textContent = "Waveform, reduced to " + Math.round(e.rate_hz) + " Hz";
+  if (!s.wave) { const lab = s.waveLab = document.createElement("div"); lab.className = "sub"; lab.textContent = "Waveform, reduced to " + Math.round(e.rate_hz) + " Hz"; plots.appendChild(lab);
     s.wave = new Chart(plots, { height: 110, x0: () => tNow - 20, x1: () => tNow, xfmt: ago, tipx: clock, unit: e.unit }); s.wave.series = chanSeries(s, e.channels); }
   e.samples.forEach((col, i) => { const sr = s.wave.series[i]; if (!sr) return; for (let k = 0; k < col.length; k++) { sr.x.push(e.t + k / e.rate_hz); sr.y.push(col[k]); } while (sr.x.length && sr.x[0] < tNow - 25) { sr.x.shift(); sr.y.shift(); } });
 }
@@ -263,6 +267,7 @@ function drawSensors() {
     s.trend.series = s.channels.slice(0, 6).map((c, i) => ({ name: c, color: css(SERIES[i]), x: s.t, y: s[m].map(v => v[i]) }));
     const known = !!settings.devices && id in settings.devices, on = !known || settings.devices[id] !== false;
     s.el.classList.toggle("off", !on); s.box.checked = on; s.box.parentElement.hidden = !known;
+    const canLive = !!settings.live && id in settings.live; s.sig.parentElement.hidden = !canLive; if (document.activeElement !== s.sig) s.sig.checked = canLive && settings.live[id];
   }
   const rows = ["<tr><th>Sensor</th><th>Channel</th><th>Unit</th><th>Mean</th><th>RMS</th><th>Min</th><th>Max</th><th>Age</th></tr>"];
   for (const id of Object.keys(sensors).sort()) { const e = sensors[id].last; if (!e) continue; (e.channels || []).forEach((c, i) => rows.push(`<tr><td>${id}</td><td>${c}</td><td>${e.unit || ""}</td><td class="mono">${fmt(e.mean[i])}</td><td class="mono">${fmt(e.rms[i])}</td><td class="mono">${fmt(e.min[i])}</td><td class="mono">${fmt(e.max[i])}</td><td class="mono">${dur(tNow - e.t)}</td></tr>`)); }
@@ -307,7 +312,7 @@ function syncControls() {
   $("livectl").hidden = replay; $("replayctl").hidden = !replay;
   document.querySelectorAll(".tog").forEach(el => el.style.display = controls && !replay && !el.hidden ? "" : "none");
   const per = v => v < 1 ? (1 / v) + " per s" : v == 1 ? "every 1 s" : "every " + v + " s";
-  document.querySelectorAll("select[data-set]").forEach(sel => { const k = sel.dataset.set; if (k === "replay_speed") fillSelect(sel, meta.speeds || [1], v => v + "\u00D7", settings[k]); else fillSelect(sel, meta.periods_s || [1], per, settings[k]); });
+  document.querySelectorAll("select[data-set]").forEach(sel => { const k = sel.dataset.set; if (k === "replay_speed") fillSelect(sel, meta.speeds || [1], v => v + "\u00D7", settings[k]); else if (k === "live_rate_hz") fillSelect(sel, meta.live_rates_hz || [50], v => v + " Hz", settings[k]); else fillSelect(sel, meta.periods_s || [1], per, settings[k]); });
   $("pause").textContent = settings.paused ? "Resume" : "Pause";
 }
 document.querySelectorAll("select[data-set]").forEach(sel => sel.addEventListener("change", () => post({ [sel.dataset.set]: +sel.value })));

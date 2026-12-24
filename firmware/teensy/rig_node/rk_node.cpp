@@ -20,6 +20,18 @@ Node::Node(Hal &hal, uint8_t addr, const char *nodeName) : address(addr), hal_(h
   strncpy(name, nodeName, sizeof(name) - 1);
   name[sizeof(name) - 1] = 0;
   memset(peek_, 0, sizeof(peek_));
+  liveReset();
+}
+
+void Node::liveReset() {
+  memset(live_, 0, sizeof(live_));
+  for (int i = 0; i < LIVE_SLOTS; i++) live_[i].stream = -1;
+}
+
+Node::Live *Node::liveSlot(int si) {
+  for (int i = 0; i < LIVE_SLOTS; i++)
+    if (live_[i].stream == si) return &live_[i];
+  return nullptr;
 }
 
 const char *Node::state() const {
@@ -226,6 +238,13 @@ int Node::dispatch(uint8_t type, const uint8_t *p, int n, uint64_t tUs, uint8_t 
       return peek(text);
     }
 
+    case M_LIVE: {
+      if (!jsonGetStr(js, jsEnd, "device", text, sizeof(text))) return fail(status, ST_BAD_ARGUMENT, out_, "device");
+      int si = findStream(text);
+      if (si < 0) return fail(status, ST_NOT_FOUND, out_, text);
+      return live(si, jsonGetNum(js, jsEnd, "rate_hz", 0), status);
+    }
+
     case M_FILE_LIST: {
       int start = (int)jsonGetNum(js, jsEnd, "start", 0);
       int o = snprintf((char *)out_ + 1, MAX_PAYLOAD, "{\"files\":[");
@@ -300,6 +319,7 @@ void Node::loadConfig(const char *text, size_t n) {
   for (int i = 0; i < 32; i++) snprintf(configSha_ + 2 * i, 3, "%02x", digest[i]);
   hal_.applyConfig(config_, configLen_);
   memset(peek_, 0, sizeof(peek_));
+  liveReset();  // the stream table changed
 }
 
 // ---- time ----------------------------------------------------------------------------------------------
@@ -422,11 +442,14 @@ void Node::logStreams() {
       int n = hal_.streamRead(i, block_, BLOCK_BYTES / s.sampleBytes, &t0, &flags);
       if (n <= 0) break;
       if (flags & FLAG_LOST) dropped_++;
-      stats(i, block_, n);
+      stats(i, block_, n, t0, true);
       if (!writeBlock(1, (uint8_t)i, t0, seq_[i]++, flags, block_, (uint32_t)n * s.sampleBytes)) { faultRun(); return; }
       samples_[i] += (uint32_t)n;
     }
   }
+  uint64_t now = hal_.micros64();
+  for (int i = 0; i < LIVE_SLOTS; i++)  // nobody reads it any more: stop spending time on it
+    if (live_[i].stream >= 0 && now - live_[i].lastReadUs > LIVE_STALE_US) live_[i].stream = -1;
   if (partWritten_ >= partBytes) {
     closePart(false);
     partIndex_++;
@@ -451,18 +474,52 @@ static double sampleValue(const StreamInfo &s, const uint8_t *p) {
   return v;
 }
 
-void Node::stats(int si, const uint8_t *data, int nSamples) {
+void Node::stats(int si, const uint8_t *data, int nSamples, uint64_t t0Us, bool feedLive) {
   const StreamInfo &s = hal_.stream(si);
   Peek &pk = peek_[si];
+  Live *lv = feedLive ? liveSlot(si) : nullptr;
   int ch = s.nChannels > 8 ? 8 : s.nChannels, width = s.sampleBytes / s.nChannels;
   double sum[8] = {0}, sq[8] = {0};
   for (int c = 0; c < ch; c++) { pk.mn[c] = 1e300; pk.mx[c] = -1e300; }
   for (int k = 0; k < nSamples; k++)
     for (int c = 0; c < ch; c++) {
-      double v = sampleValue(s, data + (size_t)k * s.sampleBytes + (size_t)c * width) * s.scale;
+      double raw = sampleValue(s, data + (size_t)k * s.sampleBytes + (size_t)c * width), v = raw * s.scale;
       sum[c] += v; sq[c] += v * v;
       if (v < pk.mn[c]) pk.mn[c] = v;
       if (v > pk.mx[c]) pk.mx[c] = v;
+      if (lv) {
+        if (c == 0 && lv->have == 0) lv->accStartUs = t0Us + (uint64_t)((double)k * 1e6 / s.rateHz);
+        if (lv->cic) {
+          lv->integ[0][c] += (uint64_t)(int64_t)raw;
+          lv->integ[1][c] += lv->integ[0][c];
+          lv->integ[2][c] += lv->integ[1][c];
+        } else {
+          lv->acc[c] += v;
+        }
+        if (c == ch - 1 && ++lv->have >= lv->every) {  // one reduced sample is complete
+          float out[8];
+          double periodUs = (double)lv->every * 1e6 / s.rateHz, gain = (double)lv->every * lv->every * lv->every;
+          for (int q = 0; q < ch; q++) {
+            if (lv->cic) {
+              uint64_t d = lv->integ[2][q];
+              for (int st = 0; st < 3; st++) { uint64_t prev = lv->comb[st][q]; lv->comb[st][q] = d; d -= prev; }
+              out[q] = (float)((double)(int64_t)d / gain * s.scale);
+            } else {
+              out[q] = (float)(lv->acc[q] / lv->every);
+              lv->acc[q] = 0;
+            }
+          }
+          lv->have = 0;
+          if (lv->settle > 0) { lv->settle--; continue; }
+          int at = (lv->head + lv->count) % LIVE_RING;
+          if (lv->count == LIVE_RING) { lv->head = (uint16_t)((lv->head + 1) % LIVE_RING); lv->lost = true; }
+          else lv->count++;
+          memcpy(lv->ring[at], out, sizeof(out));
+          // time of the middle of what this sample averages: half a period after the group's start
+          // for a mean, half a period before it for the three-stage filter
+          lv->newestUs = lv->cic ? lv->accStartUs - (uint64_t)(periodUs / 2) : lv->accStartUs + (uint64_t)(periodUs / 2);
+        }
+      }
     }
   for (int c = 0; c < ch; c++) {
     pk.mean[c] = sum[c] / nSamples;
@@ -471,6 +528,73 @@ void Node::stats(int si, const uint8_t *data, int nSamples) {
   }
   pk.n = (uint32_t)nSamples;
   pk.valid = true;
+}
+
+// LIVE: sets the reduced rate for one stream (0 switches it off) and returns what has gathered since
+// the last call. Reply: u64 node time of the first sample, f32 reduced rate, f32 scale, u16 sample
+// count, u8 channels, u8 format (0: int16, value = raw * scale; 1: float32 in physical units),
+// u16 flags (1: older samples were lost, 2: not recording), u16 samples averaged into one; then the samples.
+int Node::live(int si, double rateHz, uint8_t *status) {
+  const StreamInfo &s = hal_.stream(si);
+  Live *lv = liveSlot(si);
+  uint8_t *h = out_ + 1;
+  memset(h, 0, LIVE_HEAD);
+  int ch = s.nChannels > 8 ? 8 : s.nChannels;
+  bool asInt = strcmp(s.dtype, "int16") == 0;
+  float scale = asInt ? (float)s.scale : 1.0f;
+  memcpy(h + 12, &scale, 4);
+  h[18] = (uint8_t)ch;
+  h[19] = asInt ? 0 : 1;
+  put16(h + 20, run_ == R_RUNNING ? 0 : 2);
+  if (rateHz <= 0) {
+    if (lv) lv->stream = -1;
+    return LIVE_HEAD;
+  }
+  double want = s.rateHz / rateHz;
+  uint16_t every = want < 1 ? 1 : want > 30000 ? 30000 : (uint16_t)(want + 0.5);  // 16 + 3 * 15 bits fit 64
+  if (!lv) {
+    lv = liveSlot(-1);
+    if (!lv) return fail(status, ST_BUSY, out_, "no free live slot");
+    memset(lv, 0, sizeof(*lv));
+    lv->stream = si;
+  }
+  if (lv->every != every) {  // new rate: start clean
+    lv->every = every;
+    lv->have = lv->head = lv->count = 0;
+    lv->lost = false;
+    lv->cic = asInt && every > 1;
+    lv->settle = lv->cic ? 3 : 0;
+    memset(lv->acc, 0, sizeof(lv->acc));
+    memset(lv->integ, 0, sizeof(lv->integ));
+    memset(lv->comb, 0, sizeof(lv->comb));
+  }
+  lv->lastReadUs = hal_.micros64();
+  int width = asInt ? 2 : 4, room = (LIVE_REPLY - LIVE_HEAD) / (ch * width);
+  int n = lv->count < room ? lv->count : room;
+  double periodUs = (double)every * 1e6 / s.rateHz;
+  float rate = (float)(s.rateHz / every);
+  if (lv->count > 0) put64(h, lv->newestUs - (uint64_t)((double)(lv->count - 1) * periodUs));
+  memcpy(h + 8, &rate, 4);
+  put16(h + 16, (uint16_t)n);
+  put16(h + 20, (uint16_t)((lv->lost ? 1 : 0) | (run_ == R_RUNNING ? 0 : 2)));
+  put16(h + 22, every);
+  lv->lost = false;
+  uint8_t *p = h + LIVE_HEAD;
+  for (int i = 0; i < n; i++)
+    for (int c = 0; c < ch; c++) {
+      float v = lv->ring[(lv->head + i) % LIVE_RING][c];
+      if (asInt) {
+        double raw = v / s.scale;
+        int16_t r = raw > 32767 ? 32767 : raw < -32768 ? -32768 : (int16_t)(raw < 0 ? raw - 0.5 : raw + 0.5);
+        memcpy(p, &r, 2);
+      } else {
+        memcpy(p, &v, 4);
+      }
+      p += width;
+    }
+  lv->head = (uint16_t)((lv->head + n) % LIVE_RING);
+  lv->count = (uint16_t)(lv->count - n);
+  return LIVE_HEAD + n * ch * width;
 }
 
 int Node::peek(const char *device) {

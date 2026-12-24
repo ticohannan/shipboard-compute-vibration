@@ -117,6 +117,15 @@ class Rig:
     def peek(self, device_id: str) -> dict:
         return self.bus.request_json(self.addresses[self.node_of(device_id)], Msg.PEEK, {"device": device_id})
 
+    def live(self, device_id: str, rate_hz: float, timeout: float | None = None, retries: int | None = None) -> dict:
+        """Set a sensor's reduced live rate (0 switches it off) and fetch what the node has gathered since the
+        last call: see ``protocol.unpack_live``. Samples come only while a run records."""
+        from .protocol import json_payload, unpack_live
+
+        reply = self.bus.request(self.addresses[self.node_of(device_id)], Msg.LIVE,
+                                 json_payload({"device": device_id, "rate_hz": rate_hz}), timeout, retries)
+        return unpack_live(reply)
+
     def capture(self, device_id: str, seconds: float = 5.0):
         """Record a few seconds on the node, fetch the file, return (header, DataFrame)."""
         node = self.node_of(device_id)

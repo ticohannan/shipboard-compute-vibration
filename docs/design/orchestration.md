@@ -99,7 +99,7 @@ host/
     configs/bench_example.json
   pi/                       service entry point, systemd unit, setup notes
   testpc/                   agent entry point, setup notes
-  tests/                    unit and integration tests (99 tests)
+  tests/                    unit and integration tests (107 tests)
 firmware/teensy/rig_node/   logger firmware, version 1
     rk_core.h               checksums, SHA-256, COBS frames, JSON reader (no hardware calls)
     rk_node.h, rk_node.cpp  the node: messages, time marks, configuration, captures, run files (no hardware calls)
@@ -210,6 +210,7 @@ COBS( dst | src | seq | type | payload 0..1024 bytes | CRC16 low | CRC16 high ) 
 | 0x30 | SELFTEST | Test name: `i2c_scan`, `spi_whoami`, `onewire_scan`, `sd_speed`, `bus_speed` | Result |
 | 0x31 | CAPTURE | Device, duration | Name and size of the capture file |
 | 0x32 | PEEK | Device | Mean, RMS, minimum and maximum of the latest block |
+| 0x33 | LIVE | Device, reduced rate in Hz (0 = off) | Binary: the reduced samples gathered since the last call (section 13.1) |
 | 0x40 | FILE_LIST | Start index | Up to 8 names and sizes |
 | 0x41 | FILE_INFO | Name | Size and CRC-32 |
 | 0x42 | FILE_READ | Offset, length, name | Bytes |
@@ -486,7 +487,7 @@ Tested on Linux (`host/tests/test_heartbeat.py`); the system time since start-up
 
 **Build.** Compiled and linked here for the Teensy 4.1 with the Teensy 1.62.0 toolchain and the platform's own flags: 131 kB of code, 247 kB of the 512 kB in RAM1 and 327 kB of the 512 kB in RAM2 (*measured* from the linked image). CI compiles it with the other sketches.
 
-**Not yet shown on hardware.** The sketch has not run on a Teensy. The bench has to show, in this order: the bus answers through the real transceivers; each sensor starts and gives sane values (`bus_speed`, captures); a two-hour run on the final card has no flagged blocks; time marks keep arriving during the run. Two design risks to test early: the sampling interrupt spends about 2.2 ms of every 5 ms clocking SPI on Teensy A (*calculated*: 3 sensors × 133 words × 7 bytes at 10 MHz), and on Teensy B it calls the I2C library from an interrupt while the audio library is running, a combination with reported hangs ([fault-checks.md](fault-checks.md)).
+**Not yet shown on hardware.** The sketch has not run on a Teensy. The bench has to show, in this order: the bus answers through the real transceivers; each sensor starts and gives sane values (`bus_speed`, captures); a two-hour run on the final card has no flagged blocks; time marks keep arriving during the run; the same run with the reduced live signal (section 13.1) switched on for every vibration sensor still has no flagged blocks. Two design risks to test early: the sampling interrupt spends about 2.2 ms of every 5 ms clocking SPI on Teensy A (*calculated*: 3 sensors × 133 words × 7 bytes at 10 MHz), and on Teensy B it calls the I2C library from an interrupt while the audio library is running, a combination with reported hangs ([fault-checks.md](fault-checks.md)).
 
 ## 12. Cameras and AprilTags
 
@@ -535,7 +536,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 
 **Rules that protect the recording.**
 
-- The collector only reads: STATUS and PEEK on the bus, one call on the test PC. During a run a node answers PEEK from the block it has just written, without touching the sensor.
+- The collector only reads: STATUS, PEEK and LIVE on the bus, one call on the test PC. LIVE changes nothing on a node but which sensors it also reduces. During a run a node answers PEEK from the block it has just written, without touching the sensor.
 - One exchange at a time holds the bus (`Bus.lock`). A poll that finds the bus in use by a notebook cell is skipped, not queued.
 - A poll is sent once, with a 1 s wait and no retry (*assumed*). A logger that does not answer is asked again every 5 s (*assumed*), and its sensors wait until it answers.
 - When the collector's own share of bus time over the last 5 s passes a limit (50 %, *assumed*), sensor polls are skipped and only status continues.
@@ -544,7 +545,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 
 **Bus cost.** With the example configuration, one status pass over three nodes is 373 bytes and one statistics pass over the nine fast sensors is 2,111 bytes, both directions together (*simulated*: reply sizes of the Python node; the firmware's status reply carries more fields). At 115,200 baud with an *assumed* 2 ms turnaround per exchange that is 0.04 s and 0.20 s (*calculated*), so the default periods use about a quarter of the bus and 2 statistics passes per second about 44 %. At 1 Mbaud the same passes take 0.01 s and 0.04 s (*calculated*). To measure on the real cable: these times, and whether polling during a run changes the dropped-sample count.
 
-**Record.** Events go to `live.jsonl` in the session folder, one JSON object per line: `id`, `t` (UTC seconds), `kind` (`status`, `stats`, `testpc`, `bus`, `settings`, `note`), `key` (node or sensor) and the values.
+**Record.** Events go to `live.jsonl` in the session folder, one JSON object per line: `id`, `t` (UTC seconds), `kind` (`status`, `stats`, `wave`, `spectrum`, `links`, `testpc`, `bus`, `settings`, `note`), `key` (node or sensor) and the values.
 
 **Access.** The page is served to the laptop only by default. With `host="0.0.0.0"` other computers on the LAN can watch (a second screen, a recording computer); settings can be changed from them only with `remote_control=True`. `?view=show` gives a layout without menus for a second screen or for filming, and `?theme=light` a light page. In practice mode the page carries a "simulated data" mark that cannot be switched off.
 
@@ -552,7 +553,15 @@ To decide: camera model and interface, which computer records them, lighting ins
 
 **Not yet run on hardware.** All of this is tested against simulated nodes, the firmware's node code built for a PC, synthetic camera frames and written log files. On the rig, check first: PEEK and STATUS during a real two-hour run with no flagged blocks; that the Pi's `onewire_scan` self-test reports the read method `bulk` (section 7.4); the page under Windows with WinPython.
 
-**Planned: reduced live signal from the loggers.** Statistics once a second show that a sensor is alive and how strong the vibration is, but not the motion itself. A further message would let a node send, for chosen sensors, samples reduced to a low rate and band levels, computed in the main loop at lower priority than writing. It is to be switchable per sensor and with its rate changeable during a run, through the same settings as above, and off by default. On an *assumed* budget of a quarter of the bus at 115,200 baud (about 2.9 kB/s, *calculated*), three axes of one accelerometer at 100 samples per second in 16 bits are 600 bytes/s (*calculated*), so three accelerometers fit, with nothing to spare for sound. The risk is processor time on the vibration logger (section 11); it has to be shown on the bench that switching it on does not add dropped samples. The page already draws waveform and spectrum events when they arrive (replay sends them), so no display work is needed.
+**Reduced live signal from the loggers.** Statistics once a second show that a sensor is alive and how strong the vibration is, but not the motion itself. With LIVE a node also gives, for chosen sensors, the signal reduced to a low rate while a run records. It is off at the start, is switched per sensor and changed in rate at any time through the same settings (`enable_live("acc_0", rate_hz=100)`, the `signal` box on a sensor's card, the notebook menu), and the page draws it as a moving waveform with a spectrum up to half the reduced rate.
+
+- *On the node.* The main loop, which already passes over every sample for the PEEK statistics, also feeds a reducing filter and puts one value per `every` samples into a ring of 192 per sensor. Nothing changes in the sampling interrupt or the card writes. At most six sensors per node at a time; a seventh is refused with `busy`. A sensor not read for 5 s is switched off by the node itself, and outside a run nothing is gathered.
+- *Filter.* int16 streams go through three running means in a row (a three-stage integrator-comb filter in wrapping 64-bit integers); other streams through a single mean. With the simulated 20 mg line at 120 Hz and reduction from 26,667 Hz to 100 Hz, a single mean leaves 3 mg of it folded down to 20 Hz, the three-stage filter 0.08 mg (*calculated* from the filters' responses, and seen in the tests). Lines just above half the reduced rate are still only partly suppressed, so a peak near the upper edge of the live spectrum is to be checked against the recorded data.
+- *Message.* Request: `{"device", "rate_hz"}`; the node uses the nearest rate it can make by a whole-number reduction, and 0 switches the sensor off. Reply: node time of the first sample (u64, the middle of what it averages), reduced rate (f32), scale (f32), sample count (u16), channels (u8), format (u8: 0 = int16 with value = raw × scale, 1 = float32 in physical units), flags (u16: 1 = older samples were lost because the ring filled, 2 = not recording), samples reduced into one (u16); then the samples. A reply holds at most 1,000 bytes, 162 three-axis samples; the collector asks again at once when a reply is full. Each request carries the wanted rate, so a node that restarted picks it up again without a separate command.
+- *Collector.* Fetches every 0.5 s (`live_period_s`), converts node time to UTC with the offset from the node's last STATUS reply, and writes `wave` and `spectrum` events to the store and to `live.jsonl`, which makes the reduced signal a second, coarse record on the laptop. Live fetches count toward the bus limit and are skipped first when it is passed. A node that refuses a sensor gets it switched off in the settings, with a note on the page.
+- *Bus cost.* One three-axis accelerometer at 100 samples per second fetched twice a second is about 760 bytes/s both ways (*calculated*: 600 bytes of samples, two 24-byte headers, two requests of about 45 bytes and frame overhead), 7 % of the bus at 115,200 baud; three accelerometers 21 %; a six-channel IMU at the same rate 12 %. At 50 samples per second about half of that.
+- *Cost on the node.* Three 64-bit additions per channel and sample for a switched-on int16 sensor, in the main loop. Six slots take about 40 kB of RAM (*calculated* from the structure). Not yet measured on a Teensy: the bench has to show that switching the signal on for all three vibration sensors during a run adds no flagged blocks, which is the processor-time risk named in section 11.
+- *Tested* on the Python node and on the firmware's node code built for a PC with the same checks: rate and count, values in physical units, a second reply continuing the first in time, rate change, overflow flag, slot limit, float streams, and an undisturbed run file.
 
 **Planned: faster link.** If the loggers get Ethernet (section 9.2), the same collector can read full-rate blocks from them for live waveforms and spectra, while RS485 stays the control and time-mark path.
 
@@ -602,7 +611,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Analysis (`analysis/`) beyond quick looks | No | | |
 | Live collector, dashboard page, replay | Version 1 | 19 tests: simulated nodes, the firmware's node code during a run, a silent test PC, recorded files | No |
 | Camera feed and recording with read-time stamps | Version 1 | Synthetic frames | No |
-| Reduced live signal from the loggers (section 13.1) | No | | |
+| Reduced live signal from the loggers (section 13.1) | Version 1, in firmware and Python node | 8 tests on both | No |
 | Faster bulk path for Teensy data | No | | |
 
 Next steps, in order: bench bring-up of `rig_node` on one Teensy with the laptop as bus master; the Pi service on the Pi with GPS; the agent on the test PC with a reference pass and a diagnostics snapshot; a full dry run on the bench.

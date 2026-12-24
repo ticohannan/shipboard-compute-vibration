@@ -40,6 +40,7 @@ class Msg:
     SELFTEST = 0x30      # JSON: test name and arguments -> JSON result
     CAPTURE = 0x31       # JSON: device, duration_ms -> JSON: file name and size
     PEEK = 0x32          # JSON: device -> JSON: statistics of the latest block
+    LIVE = 0x33          # JSON: device, rate_hz (0 = off) -> binary: reduced samples gathered since the last call
     FILE_LIST = 0x40     # JSON: start index -> JSON: up to 8 entries, more flag
     FILE_INFO = 0x41     # file name -> JSON: size, crc32
     FILE_READ = 0x42     # u32 offset, u16 length, file name -> binary
@@ -168,6 +169,40 @@ def wire_bytes(payload_len: int) -> int:
 
 def json_payload(obj) -> bytes:
     return json.dumps(obj, separators=(",", ":")).encode("utf-8")
+
+
+LIVE_HEAD = struct.Struct("<QffHBBHH")   # t0_us, rate_hz, scale, n, channels, format, flags, every
+LIVE_LOST, LIVE_IDLE = 1, 2
+LIVE_SLOTS, LIVE_RING, LIVE_STALE_US = 6, 192, 5_000_000
+LIVE_REPLY_BYTES = 1000                   # header and samples of one reply; the nodes keep replies to this size
+
+
+def pack_live(t0_us: int, rate_hz: float, scale: float, rows, channels: int, as_int: bool, flags: int, every: int) -> bytes:
+    """Reply to LIVE. ``rows`` are samples in physical units, shape (n, channels)."""
+    import numpy as np
+
+    rows = np.asarray(rows, dtype=np.float64).reshape(-1, channels)
+    room = (LIVE_REPLY_BYTES - LIVE_HEAD.size) // (channels * (2 if as_int else 4))
+    rows = rows[:room]
+    if as_int:
+        raw = rows / scale
+        body = np.clip(np.where(raw < 0, raw - 0.5, raw + 0.5), -32768, 32767).astype("<i2").tobytes()
+    else:
+        body = rows.astype("<f4").tobytes()
+    return LIVE_HEAD.pack(int(t0_us), rate_hz, scale if as_int else 1.0, len(rows), channels, 0 if as_int else 1,
+                          flags, every) + body
+
+
+def unpack_live(payload: bytes) -> dict:
+    """LIVE reply as a dictionary; ``samples`` has shape (n, channels) in physical units."""
+    import numpy as np
+
+    t0_us, rate_hz, scale, n, channels, fmt, flags, every = LIVE_HEAD.unpack(payload[:LIVE_HEAD.size])
+    data = np.frombuffer(payload[LIVE_HEAD.size:], dtype="<f4" if fmt else "<i2")[:n * channels]
+    samples = data.reshape(-1, channels).astype(np.float64) * (1.0 if fmt else scale)
+    room = (LIVE_REPLY_BYTES - LIVE_HEAD.size) // (max(channels, 1) * (4 if fmt else 2))
+    return {"t0_us": t0_us, "rate_hz": rate_hz, "n": n, "channels": channels, "every": every, "samples": samples,
+            "lost": bool(flags & LIVE_LOST), "idle": bool(flags & LIVE_IDLE), "full": n >= room}
 
 
 def pack_file_read(name: str, offset: int, length: int) -> bytes:

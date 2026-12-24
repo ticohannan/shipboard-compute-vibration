@@ -229,6 +229,23 @@ def live_controls(session):
         on.on_click(lambda _, items=items: [setattr(b, "value", True) for b in items])
         off.on_click(lambda _, items=items: [setattr(b, "value", False) for b in items])
         groups.append(w.VBox([w.HBox([w.HTML(f"<b>{node}</b>"), on, off]), w.HBox(items, layout=w.Layout(flex_flow="row wrap"))]))
+    if col.settings.get("live"):
+        rate = w.Dropdown(options=[(f"{v:g} Hz", v) for v in sorted({10, 25, 50, 100, 200, col.settings["live_rate_hz"]})],
+                          value=col.settings["live_rate_hz"], description="Live signal", style=style,
+                          layout=w.Layout(width="250px"))
+        rate.observe(lambda change: col.set(live_rate_hz=change["new"]), names="value")
+        fetch = w.Dropdown(options=[(label(v), v) for v in sorted(set(PERIODS_S) | {col.settings["live_period_s"]})],
+                           value=col.settings["live_period_s"], description="fetched", style=style,
+                           layout=w.Layout(width="250px"))
+        fetch.observe(lambda change: col.set(live_period_s=change["new"]), names="value")
+        signal = []
+        for d in col.settings["live"]:
+            box = w.Checkbox(value=col.settings["live"][d], description=d, indent=False, layout=w.Layout(width="150px"))
+            box.observe(lambda change, d=d: col.set(live={d: change["new"]}), names="value")
+            signal.append(box)
+        groups.append(w.VBox([w.HTML("<b>Live signal</b>: reduced waveform from the logger while a run records "
+                                     "(at most six sensors per logger)"),
+                              w.HBox([rate, fetch]), w.HBox(signal, layout=w.Layout(flex_flow="row wrap"))]))
     link = w.HTML(f'Page: <a href="{session.url}" target="_blank">{session.url}</a> &nbsp; '
                   f'presentation layout: <a href="{session.url}?view=show" target="_blank">{session.url}?view=show</a>')
     return w.VBox([link, w.HBox(rows[:2]), w.HBox(rows[2:]), pause, *groups])

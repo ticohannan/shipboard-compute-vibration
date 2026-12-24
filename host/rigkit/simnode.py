@@ -36,6 +36,7 @@ class SimNode(Node):
         self._storage_free = storage_free
         self._rng = np.random.default_rng(seed + address)
         self._run_started_us = 0
+        self._live_last: dict[str, float] = {}
 
     def local_us(self) -> int:
         import time
@@ -51,10 +52,31 @@ class SimNode(Node):
 
     # ---- synthetic sensor data ---------------------------------------------------
     def acquire(self, device_id: str, seconds: float) -> tuple[dict, np.ndarray]:
+        rate = float(self.devices[device_id]["rate_hz"])
+        return self._synth(device_id, max(int(round(seconds * rate)), 1), self.local_us() / 1e6)
+
+    def live_info(self, device_id: str) -> dict | None:
+        dev = self.devices[device_id]
+        if dev["kind"] not in _RAW or float(dev["rate_hz"]) < 5:
+            return None
+        dtype, scale, _unit = _RAW[dev["kind"]]
+        return {"rate_hz": float(dev["rate_hz"]), "channels": dev["channels"], "dtype": dtype, "scale": scale}
+
+    def live_source(self, device_id: str):
+        rate, now = float(self.devices[device_id]["rate_hz"]), self.local_us() / 1e6
+        last = self._live_last.get(device_id)
+        if last is None or now - last > 2.0:
+            last = max(now - 0.25, 0.0)
+        n = int((now - last) * rate)
+        self._live_last[device_id] = last + n / rate
+        if n <= 0:
+            return int(last * 1e6), np.zeros((0, len(self.devices[device_id]["channels"])))
+        return int(last * 1e6), self._synth(device_id, n, last)[1]
+
+    def _synth(self, device_id: str, n: int, t_start: float) -> tuple[dict, np.ndarray]:
         dev = self.devices[device_id]
         kind, rate, channels = dev["kind"], float(dev["rate_hz"]), dev["channels"]
-        n = max(int(round(seconds * rate)), 1)
-        t = self.local_us() / 1e6 + np.arange(n) / rate   # continuous from one call to the next
+        t = t_start + np.arange(n) / rate   # continuous from one call to the next
         noise = self._rng.standard_normal((n, len(channels)))
         dtype, scale, unit = _RAW.get(kind, ("float32", 1.0, ""))
         if kind == "accelerometer":      # 1 g on z, a 120 Hz line and broadband noise, in g

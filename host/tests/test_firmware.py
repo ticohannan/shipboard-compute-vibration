@@ -182,3 +182,61 @@ def test_live_collector_reads_the_firmware_during_a_run(rig):
     assert set(stats) == wanted                              # every stream answers PEEK while it is being recorded
     assert col._counts["failed"] == 1 and "pi" in col._down
     assert all(len(e["rms"]) == len(e["channels"]) and e["n"] > 0 for e in stats.values())
+
+
+def test_live_signal_from_the_firmware_matches_the_simulated_node(rig):
+    """The same checks as tests/test_live.py makes on the Python node, on the code that runs on the Teensy."""
+    rig.push_config("teensy_a")
+    idle = rig.live("acc_0", 100)
+    assert idle["idle"] and idle["n"] == 0 and idle["channels"] == 3
+    rig.time_sync(count=3, interval_s=0.05)
+    rig.bus.request_json(2, Msg.ARM, {"run_id": "lv", "start_utc_ns": time.time_ns() + 100_000_000})
+    time.sleep(0.4)
+    rig.live("acc_0", 100)
+    time.sleep(0.5)
+    a = rig.live("acc_0", 100)
+    time.sleep(0.3)
+    b = rig.live("acc_0", 100)
+    assert not a["idle"] and not a["lost"] and a["every"] == 267 and abs(a["rate_hz"] - 26667 / 267) < 0.01
+    assert 35 <= a["n"] <= 65 and 20 <= b["n"] <= 45
+    assert np.allclose(a["samples"].mean(axis=0), [0, 0, 1], atol=0.02)
+    # The 20 mg line at 120 Hz lies above the reduced band. A single mean of 267 samples would leave 3 mg of
+    # it folded down to 20 Hz; the three-stage filter leaves less than a tenth of that.
+    assert a["samples"][:, 0].std() < 3e-4
+    gap = (b["t0_us"] - a["t0_us"]) / 1e6 - a["n"] / a["rate_hz"]
+    assert abs(gap) < 0.005                                               # the second reply continues the first
+    assert rig.live("acc_0", 20)["n"] == 0
+    time.sleep(0.4)
+    slow = rig.live("acc_0", 20)
+    assert 4 <= slow["n"] <= 12 and abs(slow["rate_hz"] - 20) < 0.1
+    time.sleep(1.5)                                                       # 500 per second unread: the ring of 192 overflows
+    rig.live("acc_1", 500)
+    time.sleep(1.0)
+    over = rig.live("acc_1", 500)
+    assert over["lost"] and over["full"] and over["n"] == 162
+    assert rig.live("acc_0", 0)["n"] == 0
+    status = rig.bus.request_json(2, Msg.STATUS)
+    assert status["state"] == "running" and status["dropped_samples"] == 0     # recording went on untouched
+    rig.bus.request_json(2, Msg.STOP, {"stop_utc_ns": 0})
+    parts = sorted(f["name"] for f in rig.list_files("teensy_a") if f["name"].startswith("run_lv_"))
+    run = read_run((rig.folder / "teensy_a" / parts[0]).read_bytes())
+    assert run.summary().blocks_flagged_lost.sum() == 0 and run.summary().seq_gaps.sum() == 0
+    with pytest.raises(NodeError, match="not found"):
+        rig.bus.request(2, Msg.LIVE, b'{"device":"no_such_sensor","rate_hz":10}')
+
+
+def test_firmware_live_slots_run_out_and_a_stale_one_is_freed(rig):
+    rig.push_config("teensy_b")
+    rig.bus.request_json(3, Msg.ARM, {"run_id": "sl", "start_utc_ns": 0})
+    devices = ["imu_0", "imu_1", "imu_2", "mic_left", "mic_right", "ct_test_pc"]
+    for d in devices:
+        rig.live(d, 20)
+    rig.push_config("teensy_a")
+    for d in ("acc_0", "acc_1", "acc_2"):                 # the other node has its own slots
+        rig.live(d, 20)
+    time.sleep(0.4)
+    six = rig.live("imu_2", 20)
+    assert six["channels"] == 6 and six["n"] >= 3
+    floats = rig.live("ct_test_pc", 20)
+    assert floats["n"] >= 3 and np.allclose(floats["samples"], 3.0, atol=0.2)          # a float32 stream, in amperes
+    rig.bus.request_json(3, Msg.STOP, {"stop_utc_ns": 0})

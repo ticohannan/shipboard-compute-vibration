@@ -41,6 +41,7 @@ class Node:
         self._sync_latch: dict[int, int] = {}
         self._pairs: list[tuple[int, int]] = []
         self._t0 = time.monotonic()
+        self._live: dict[str, dict] = {}   # device -> reduced-signal state (see _live_reply)
         self.extra_tests: dict = {}   # self-test name -> function(args) -> result, added by the program around the node
 
     # ---- hooks for subclasses ----------------------------------------------------
@@ -66,6 +67,86 @@ class Node:
 
     def on_time_pair(self, local_us: int, utc_ns: int, sync_id: int) -> None:
         """Called for every completed sync mark."""
+
+    def live_info(self, device_id: str) -> dict | None:
+        """{"rate_hz", "channels", "dtype", "scale"} of a stream that can give a reduced live signal, or None."""
+        return None
+
+    def live_source(self, device_id: str):
+        """(node time in us of the first sample, raw samples shaped (n, channels)) recorded since the last call."""
+        return self.local_us(), np.zeros((0, 1))
+
+    def _live_reply(self, device: str, rate_hz: float):
+        """LIVE, as the firmware does it: the mean of every ``every`` samples is kept in a ring of
+        LIVE_RING while a run records; each call hands out what has gathered and sets the rate."""
+        from .protocol import LIVE_IDLE, LIVE_LOST, LIVE_RING, LIVE_SLOTS, LIVE_STALE_US, pack_live
+
+        info = self.live_info(device)
+        if info is None:
+            return Status.NOT_FOUND, b"no live signal for this device"
+        channels, as_int = len(info["channels"]), info["dtype"] == "int16"
+        idle = 0 if self.state == "running" else LIVE_IDLE
+        now = self.local_us()
+        for d in [d for d, st in self._live.items() if d != device and now - st["read_us"] > LIVE_STALE_US]:
+            del self._live[d]
+        if rate_hz <= 0:
+            self._live.pop(device, None)
+            return Status.OK, pack_live(0, 0.0, info["scale"], [], channels, as_int, idle, 0)
+        every = int(min(max(round(info["rate_hz"] / rate_hz), 1), 30000))
+        st = self._live.get(device)
+        if st is None:
+            if len(self._live) >= LIVE_SLOTS:
+                return Status.BUSY, b"no free live slot"
+            st = self._live[device] = {"every": 0}
+        if st["every"] != every:
+            cic = as_int and every > 1
+            st.update(every=every, pending=np.zeros((0, channels)), pending_us=0, ring=[], newest_us=0, lost=False,
+                      cic=cic, settle=3 if cic else 0, integ=np.zeros((3, channels), dtype=np.int64),
+                      comb=np.zeros((3, channels), dtype=np.int64))
+        st["read_us"] = now
+        period_us = every * 1e6 / info["rate_hz"]
+        if not idle:
+            t0, raw = self.live_source(device)
+            x = np.asarray(raw).reshape(-1, channels)
+            if len(x):
+                if not len(st["pending"]):
+                    st["pending_us"] = t0
+                x = np.concatenate([st["pending"], x])
+                groups = len(x) // every
+                used = x[:groups * every]
+                if not groups:
+                    out = np.zeros((0, channels))
+                elif st["cic"]:      # three integrators at the full rate, three differences at the reduced rate
+                    d = used.astype(np.int64)
+                    with np.errstate(over="ignore"):
+                        for k in range(3):
+                            d = st["integ"][k] + np.cumsum(d, axis=0, dtype=np.int64)   # wraps, as in the firmware
+                            st["integ"][k] = d[-1]
+                        d = d[every - 1::every]
+                        for k in range(3):
+                            prev = np.concatenate([st["comb"][k][None, :], d[:-1]])
+                            st["comb"][k] = d[-1]
+                            d = d - prev
+                    out = d.astype(np.float64) / float(every) ** 3 * info["scale"]
+                else:
+                    out = used.astype(np.float64).reshape(groups, every, channels).mean(axis=1) * info["scale"]
+                last_start = st["pending_us"] + (groups - 1) * period_us
+                skip = min(st["settle"], len(out))
+                st["settle"] -= skip
+                out = out[skip:]
+                if len(out):
+                    st["newest_us"] = last_start + (-period_us / 2 if st["cic"] else period_us / 2)
+                    st["ring"].extend(out)
+                    if len(st["ring"]) > LIVE_RING:
+                        st["ring"], st["lost"] = st["ring"][-LIVE_RING:], True
+                st["pending"], st["pending_us"] = x[groups * every:], st["pending_us"] + groups * period_us
+        ring = st["ring"]
+        t_first = max(st["newest_us"] - (len(ring) - 1) * period_us, 0) if ring else 0
+        reply = pack_live(t_first, info["rate_hz"] / every, info["scale"], ring, channels, as_int,
+                          (LIVE_LOST if st["lost"] else 0) | idle, every)
+        sent = (len(reply) - 24) // (channels * (2 if as_int else 4))
+        st["ring"], st["lost"] = ring[sent:], False
+        return Status.OK, reply
 
     def identity(self) -> dict:
         return {"name": self.name, "firmware": self.firmware, "board": self.board, "config_sha256": self.config_sha}
@@ -189,6 +270,11 @@ class Node:
                                "rms": [round(float(v), 5) for v in x.std(axis=0)],
                                "min": [round(float(v), 5) for v in x.min(axis=0)],
                                "max": [round(float(v), 5) for v in x.max(axis=0)]})
+        if mtype == Msg.LIVE:
+            args = json.loads(payload)
+            if args["device"] not in self.devices:
+                return Status.NOT_FOUND, args["device"].encode()
+            return self._live_reply(args["device"], float(args.get("rate_hz", 0)))
         if mtype == Msg.FILE_LIST:
             start = json.loads(payload).get("start", 0) if payload else 0
             names = self.file_names()

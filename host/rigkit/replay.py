@@ -7,7 +7,8 @@ Sources found in a session folder (and its ``testpc`` subfolder):
   the same statistics as the live view, plus a waveform reduced to ``wave_rate_hz`` and a spectrum.
 * ``gpu_log.csv`` and ``perf_log.csv`` from the test PC,
 * ``live.jsonl``: the node status and test PC events the collector recorded during the run, and its
-  sensor statistics for any sensor whose run file is not in the folder (still on a logger's card).
+  sensor statistics and reduced live signal for any sensor whose run file is not in the folder (still
+  on a logger's card).
 
 Run files are read block by block, so their size does not matter. The speed can be changed and
 the replay paused or restarted while it plays.
@@ -231,7 +232,7 @@ class Replay:
         for p in self.sources["live"]:
             # Sensor statistics recorded live are used only for sensors no run file here covers.
             recorded = [e for e in livemod.read_log(p) if e.get("kind") in ("status", "testpc", "bus", "note")
-                        or (e.get("kind") == "stats" and e.get("key") not in self.covered)]
+                        or (e.get("kind") in ("stats", "wave", "spectrum") and e.get("key") not in self.covered)]
             streams.append(iter(recorded))
         return heapq.merge(*streams, key=lambda e: e["t"])
 

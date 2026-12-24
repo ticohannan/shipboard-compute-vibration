@@ -360,3 +360,133 @@ def test_link_board_rows_reach_the_store(rig):
         assert board.states == {}                      # the board's own change log is left to the board
     finally:
         board.stop()
+
+
+# ---- reduced live signal from the loggers (LIVE) ---------------------------------------------------
+
+def start_run(rig, run_id="lv"):
+    rig.time_sync(count=3, interval_s=0.01)
+    rig.arm(run_id, start_in_s=0.0)
+
+
+def test_live_message_gives_reduced_samples_only_while_recording(rig):
+    idle = rig.live("acc_0", 100)
+    assert idle["idle"] and idle["n"] == 0 and idle["channels"] == 3
+    start_run(rig)
+    first = rig.live("acc_0", 100)                       # switches it on; little or nothing gathered yet
+    time.sleep(0.5)
+    a = rig.live("acc_0", 100)
+    time.sleep(0.3)
+    b = rig.live("acc_0", 100)
+    assert not a["idle"] and not a["lost"] and a["every"] == 267 and abs(a["rate_hz"] - 26667 / 267) < 0.01
+    assert 35 <= a["n"] <= 60 and 20 <= b["n"] <= 40                      # about 100 per second
+    assert np.allclose(a["samples"].mean(axis=0), [0, 0, 1], atol=0.01)     # 1 g on z, in physical units
+    # The 20 mg line at 120 Hz lies above the reduced band. A single mean of 267 samples would leave 3 mg of
+    # it folded down to 20 Hz; the three-stage filter leaves less than a tenth of that.
+    assert a["samples"][:, 0].std() < 3e-4
+    gap = (b["t0_us"] - a["t0_us"]) / 1e6 - a["n"] / a["rate_hz"]
+    assert abs(gap) < 0.002 and first["n"] <= 5                           # the second reply continues the first
+    assert rig.live("acc_0", 20)["n"] == 0                                # new rate: starts clean
+    time.sleep(0.3)
+    slow = rig.live("acc_0", 20)
+    assert 3 <= slow["n"] <= 9 and abs(slow["rate_hz"] - 20) < 0.1
+    assert rig.live("acc_0", 0)["n"] == 0                                 # off
+    rig.stop()
+    with pytest.raises(Exception, match="no live signal"):
+        rig.live("temp_0", 1)                                             # a probe read once a second has none
+
+
+def test_live_ring_overflow_is_flagged_and_slots_are_limited(lib):
+    from rigkit.protocol import LIVE_RING, LIVE_SLOTS, Frame, Msg, Status, unpack_live
+    from rigkit.simnode import SimNode
+
+    node = SimNode(2, "n", {f"a{i}": {"kind": "accelerometer", "rate_hz": 1000.0, "channels": ["x", "y", "z"]}
+                            for i in range(LIVE_SLOTS + 1)})
+
+    def live(device, rate):
+        reply = node.handle(Frame(2, 16, 1, Msg.LIVE, json.dumps({"device": device, "rate_hz": rate}).encode()))
+        return reply.payload[0], reply.payload[1:]
+
+    node.state = "running"
+    for i in range(LIVE_SLOTS):
+        assert live(f"a{i}", 500)[0] == Status.OK
+    code, text = live(f"a{LIVE_SLOTS}", 500)
+    assert code == Status.BUSY and b"slot" in text
+    live("a0", 0)
+    assert live(f"a{LIVE_SLOTS}", 500)[0] == Status.OK                    # a freed slot can be taken
+    node._live_last["a1"] = node.local_us() / 1e6 - 1.0                   # one second unread at 500 per second
+    got = unpack_live(live("a1", 500)[1])
+    assert got["lost"] and got["full"] and got["n"] == 162                # what fits one reply; the ring kept the newest
+    rest = unpack_live(live("a1", 500)[1])
+    assert not rest["lost"] and got["n"] + rest["n"] <= LIVE_RING + 5
+
+
+def test_collector_turns_the_live_signal_into_wave_and_spectrum_events(rig):
+    store = live.LiveStore()
+    col = live.Collector(rig, store)
+    assert set(col.settings["live"].values()) == {False} and "temp_0" not in col.settings["live"]   # off until asked
+    col.poll_once(now=0.0)
+    assert kinds(store, "wave") == [] and rig.bus.transport.nodes[0]._live == {}
+    start_run(rig)
+    col.enable_live("acc_0", "imu_1", rate_hz=100)
+    for k in range(8):
+        time.sleep(0.2)
+        col.poll_once(now=10.0 + k)
+    waves = kinds(store, "wave")
+    assert {e["key"] for e in waves} == {"acc_0", "imu_1"}
+    acc = [e for e in waves if e["key"] == "acc_0"]
+    assert acc[-1]["channels"] == ["x", "y", "z"] and acc[-1]["unit"] == "g" and len(acc[-1]["samples"]) == 3
+    assert abs(np.mean(acc[-1]["samples"][2]) - 1.0) < 0.01 and abs(acc[-1]["t"] - time.time()) < 2
+    assert sum(len(e["samples"][0]) for e in acc) > 100
+    spec = [e for e in kinds(store, "spectrum") if e["key"] == "acc_0"]
+    assert spec and max(spec[-1]["freq_hz"]) <= 50.0 + 1e-6               # up to half the reduced rate
+    with pytest.raises(ValueError):
+        col.set(live={"temp_0": True})
+    node_a = next(n for n in rig.bus.transport.nodes if n.name == "teensy_a")
+    assert "acc_0" in node_a._live
+    col.enable_live("acc_0", on=False)
+    col.poll_once(now=100.0)
+    assert "acc_0" not in node_a._live                                     # the logger was told to stop
+    rig.stop()
+
+
+def test_live_signal_that_a_logger_cannot_give_is_switched_off_with_a_note(rig, monkeypatch):
+    from rigkit.simnode import SimNode
+
+    monkeypatch.setattr(SimNode, "live_info", lambda self, device: None)
+    store = live.LiveStore()
+    col = live.Collector(rig, store)
+    col.enable_live("acc_1")
+    col.poll_once(now=0.0)
+    assert col.settings["live"]["acc_1"] is False
+    assert any("live signal switched off" in e["text"] for e in kinds(store, "note"))
+    assert kinds(store, "settings")[-1]["live"]["acc_1"] is False
+
+
+def test_live_signal_is_dropped_first_when_the_bus_is_busy(rig):
+    store = live.LiveStore()
+    col = live.Collector(rig, store, settings={"bus_share_limit": 0.05})
+    start_run(rig)
+    col.enable_live("acc_0")
+    col._busy.append((time.monotonic(), 4.0))
+    col.poll_once(now=0.0)
+    assert kinds(store, "wave") == [] and len(kinds(store, "status")) == 3
+    rig.stop()
+
+
+def test_page_switches_the_live_signal_and_replay_shows_what_was_recorded_live(rig, tmp_path):
+    sess = start_live(rig, tmp_path, port=0)
+    try:
+        start_run(rig)
+        code, reply = post(sess.url + "settings", {"live": {"mic_left": True}, "live_rate_hz": 200})
+        assert code == 200 and reply["settings"]["live"]["mic_left"] is True and reply["settings"]["live_rate_hz"] == 200
+        deadline = time.time() + 8
+        while time.time() < deadline and len(kinds(sess.store, "wave")) < 3:
+            time.sleep(0.05)
+        assert kinds(sess.store, "wave")[0]["key"] == "mic_left"
+        assert json.loads(get(sess.url + "data"))["meta"]["live_rates_hz"] == live.LIVE_RATES_HZ
+    finally:
+        sess.stop()
+        rig.stop()
+    player = replay.Replay(live.LiveStore(), tmp_path)       # no run files copied: the live record is all there is
+    assert any(e["kind"] == "wave" and e["key"] == "mic_left" for e in player.events())
