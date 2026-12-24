@@ -112,7 +112,7 @@ body.show .grid.nodes, body.show .grid.tiles { grid-template-columns: repeat(aut
   <label>Span <select id="span"><option value="60">1 min</option><option value="300" selected>5 min</option><option value="900">15 min</option></select></label>
   <a id="viewlink" href="?view=show" style="color:var(--ink2)">Presentation view</a>
 </div>
-<div id="alarms" hidden><h3><span id="alarmhead"></span><span class="spacer"></span><label class="eng"><input type="checkbox" id="alarmsound" checked> Sound</label></h3><ul id="alarmlist"></ul></div>
+<div id="alarms" hidden><h3><span id="alarmhead"></span><span class="spacer"></span><label class="eng" title="The browser plays sound only after the page has been clicked once"><input type="checkbox" id="alarmsound" checked> Sound</label></h3><ul id="alarmlist"></ul></div>
 <h2>Loggers</h2><div class="grid nodes" id="nodes"></div>
 <h2 id="linkh" hidden>Links</h2><div class="grid" id="links" style="grid-template-columns:1fr" hidden><div class="card"><table id="linktable"></table></div></div>
 <h2 id="pch" hidden>Computer under test</h2><div class="grid tiles" id="pc"></div>
@@ -343,6 +343,9 @@ function beep() {
       g.gain.setValueAtTime(0.25, audio.currentTime + d); g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + d + 0.18); o.start(audio.currentTime + d); o.stop(audio.currentTime + d + 0.2); });
   } catch (err) { /* no sound on this browser: the banner still shows */ }
 }
+// Browsers play no sound until the page has been clicked or a key pressed: the first such act unlocks it.
+function unlockSound() { try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); if (audio.state === "suspended") audio.resume(); } catch (err) { /* no sound here */ } }
+window.addEventListener("pointerdown", unlockSound, { once: true }); window.addEventListener("keydown", unlockSound, { once: true });
 function onAlarm(e, fresh) {
   if (e.active) { if (!alarms[e.key] && fresh && e.level === "error") beep(); alarms[e.key] = e; } else delete alarms[e.key];
   const list = Object.values(alarms).sort((a, b) => (a.level !== "error") - (b.level !== "error") || a.since - b.since);
