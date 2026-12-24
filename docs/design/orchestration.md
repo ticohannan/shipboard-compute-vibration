@@ -101,7 +101,7 @@ host/
     configs/bench_example.json
   pi/                       service entry point, systemd unit, setup notes
   testpc/                   agent entry point, setup notes
-  tests/                    unit and integration tests (115 tests)
+  tests/                    unit and integration tests (117 tests)
 firmware/teensy/rig_node/   logger firmware, version 1
     rk_core.h               checksums, SHA-256, COBS frames, JSON reader (no hardware calls)
     rk_node.h, rk_node.cpp  the node: messages, time marks, configuration, captures, run files (no hardware calls)
@@ -593,6 +593,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Laptop: free space in the session folder | Operating system | 2 s |
 | Cameras: live picture with tags outlined; tag movement in pixels as a plot | `camera.CameraFeed` | Every third frame for tags |
 | Bus: the collector's share of bus time, timeouts, skipped polls | Bus master counters | 1 s |
+| Events: marks with a time, a level and a sentence, as a list and as lines across every time plot | Changes in the answers above; notes typed on the page or with `mark("...")` | As they happen |
 
 **Changing it during a run.** Every period, a pause switch and an on/off switch per sensor can be changed at any time from the page, from the notebook menus (`notebook.live_controls`) or from code (`set(stats_period_s=2)`, `enable("teensy_b", on=False)` by device, node or kind). The menus offer 4 per second to once in 10 s. Each change is written into the event record, so it is known afterwards what was being polled when.
 
@@ -607,13 +608,15 @@ To decide: camera model and interface, which computer records them, lighting ins
 
 **Bus cost.** With the example configuration, one status pass over three nodes is 373 bytes and one statistics pass over the nine fast sensors is 2,111 bytes, both directions together (*simulated*: reply sizes of the Python node; the firmware's status reply carries more fields). At 115,200 baud with an *assumed* 2 ms turnaround per exchange that is 0.04 s and 0.20 s (*calculated*), so the default periods use about a quarter of the bus and 2 statistics passes per second about 44 %. At 1 Mbaud the same passes take 0.01 s and 0.04 s (*calculated*). To measure on the real cable: these times, and whether polling during a run changes the dropped-sample count.
 
-**Record.** Events go to `live.jsonl` in the session folder, one JSON object per line: `id`, `t` (UTC seconds), `kind` (`status`, `stats`, `wave`, `spectrum`, `links`, `testpc`, `bus`, `settings`, `note`), `key` (node or sensor) and the values.
+**Marks.** The collector compares each answer with the one before and makes a mark when something changed that deserves a second look: a logger changing state (error level for `fault`) or going silent, more blocks with dropped samples, more bus frame or card errors during a run, load jobs that did not end as `ok`, the load starting or stopping, the GPU's PCIe link changing generation or width, the test PC agent going silent or coming back, and a row of the link-status board changing state. Whatever was already there when watching began is not marked. The operator adds notes from the page's events panel, from the notebook (`livesess.mark("generator 2 on")`) or with a level (`mark(text, "warning")`). In replay, load jobs and Windows events are marked from the test PC's own files (`burst.jsonl`, `events.json`) at their own times, and the marks counted live from the job totals are then left out.
+
+**Record.** Events go to `live.jsonl` in the session folder, one JSON object per line: `id`, `t` (UTC seconds), `kind` (`status`, `stats`, `wave`, `spectrum`, `links`, `mark`, `testpc`, `bus`, `settings`, `note`), `key` (node or sensor) and the values.
 
 **Access.** The page is served to the laptop only by default. With `host="0.0.0.0"` other computers on the LAN can watch (a second screen, a recording computer); settings can be changed from them only with `remote_control=True`. `?view=show` gives a layout without menus for a second screen or for filming, and `?theme=light` a light page. In practice mode the page carries a "simulated data" mark that cannot be switched off.
 
 **Replay.** From a session folder: run files (`*.rkr`) are read block by block (`runfile.scan_run`), so their size does not matter, and each sensor gets the same statistics as live plus a waveform reduced to 200 Hz by averaging and an amplitude spectrum (RMS per line, Hann window over the newest 8,192 samples, shown in logarithmic bins that keep the largest line). The test PC's GPU and counter logs and the recorded `live.jsonl` supply the rest; a sensor whose run file is not in the folder is shown from the statistics recorded live. Speed (0.25 to 60 times), pause and restart are on the page. The test PC's logs carry its local time: give its offset from UTC (`testpc_utc_offset_s`).
 
-**Not yet run on hardware.** All of this is tested against simulated nodes, the firmware's node code built for a PC, synthetic camera frames and written log files. On the rig, check first: PEEK and STATUS during a real two-hour run with no flagged blocks; that the Pi's `onewire_scan` self-test reports the read method `bulk` (section 7.4); the page under Windows with WinPython.
+**Not yet run on hardware.** All of this is tested against simulated nodes, the firmware's node code built for a PC, synthetic camera frames and written log files. The order in which to show each piece on the real thing, with a pass criterion for every check, is in [../bringup/orchestration-first-runs.md](../bringup/orchestration-first-runs.md). On the rig, check first: PEEK and STATUS during a real two-hour run with no flagged blocks; that the Pi's `onewire_scan` self-test reports the read method `bulk` (section 7.4); the page under Windows with WinPython.
 
 **Reduced live signal from the loggers.** Statistics once a second show that a sensor is alive and how strong the vibration is, but not the motion itself. With LIVE a node also gives, for chosen sensors, the signal reduced to a low rate while a run records. It is off at the start, is switched per sensor and changed in rate at any time through the same settings (`enable_live("acc_0", rate_hz=100)`, the `signal` box on a sensor's card, the notebook menu), and the page draws it as a moving waveform with a spectrum up to half the reduced rate.
 
@@ -672,12 +675,12 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Camera checks | Yes | Synthetic frames | No |
 | Frames, placement drawing, condition log, band split, gravity removal, GPS track | Yes | 10 tests | No real placement or log yet |
 | Analysis (`analysis/`) beyond quick looks | No | | |
-| Live collector, dashboard page, replay | Version 1 | 19 tests: simulated nodes, the firmware's node code during a run, a silent test PC, recorded files | No |
+| Live collector, dashboard page, replay, marks | Version 1 | 21 tests: simulated nodes, the firmware's node code during a run, a silent test PC, recorded files | No |
 | Camera feed and recording with read-time stamps | Version 1 | Synthetic frames | No |
 | Reduced live signal from the loggers (section 13.1) | Version 1, in firmware and Python node | 8 tests on both | No |
 | Faster bulk path for Teensy data | No | | |
 
-Next steps, in order: bench bring-up of `rig_node` on one Teensy with the laptop as bus master; the Pi service on the Pi with GPS; the agent on the test PC with a reference pass and a diagnostics snapshot; a full dry run on the bench.
+The checks for the first runs on hardware, stage by stage, are in [../bringup/orchestration-first-runs.md](../bringup/orchestration-first-runs.md). Next steps, in order: bench bring-up of `rig_node` on one Teensy with the laptop as bus master; the Pi service on the Pi with GPS; the agent on the test PC with a reference pass and a diagnostics snapshot; a full dry run on the bench.
 
 ## 18. Open questions
 

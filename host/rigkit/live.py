@@ -10,7 +10,11 @@ The collector polls, each at its own period:
 * for sensors whose live signal is switched on, the reduced samples the logger has gathered (LIVE):
   a waveform at ``live_rate_hz`` and, from the last seconds of it, a spectrum up to half that rate,
 
-and puts each answer into a ``LiveStore`` as one event. The dashboard page (``rigkit.dashboard``)
+and puts each answer into a ``LiveStore`` as one event. Changes worth a second look become ``mark``
+events with a time, a level (note, warning, error) and a sentence: a logger changing state or going
+silent, samples dropped, bus or card errors counted, a load job with a wrong answer, the GPU's link
+changing, a link of the status board changing, and whatever the operator types in (``Collector.mark``).
+The page draws marks as lines across every time plot. The dashboard page (``rigkit.dashboard``)
 and the notebook read the store; ``rigkit.replay`` fills the same store from recorded files.
 
 Rules it keeps:
@@ -187,6 +191,7 @@ class Collector:
         self._clock: dict[str, float] = {}                      # node -> UTC seconds minus its clock, from STATUS
         self._units: dict[str, str] = {}
         self._hist: dict[str, tuple] = {}                       # device -> (rate, newest reduced samples, last spectrum time)
+        self._seen: dict[str, object] = {}                      # last value of everything marks are made from
         rates = stream_table(rig.cfg, rig.lib).groupby("node")["bytes_per_s"].sum()
         self._write_rate = {n: float(r) * 1.05 for n, r in rates.items()}   # 5 % for block headers, as storage_check
         self._run_start: dict[str, tuple[float, float]] = {}   # node -> (time, free bytes) when it began running
@@ -245,6 +250,27 @@ class Collector:
         if missing:
             raise ValueError(f"no device, node or kind named {missing}")
         return picked
+
+    def mark(self, text: str, level: str = "note", key: str = "operator", **extra) -> dict:
+        """Put a mark on the record and on every time plot. ``level``: note, warning or error."""
+        if level not in ("note", "warning", "error"):
+            raise ValueError("level must be note, warning or error")
+        return self.store.push("mark", key, text=str(text)[:300], level=level, **extra)
+
+    def _changed(self, name: str, value):
+        """(previous value, True when it differs from the previous one); nothing is 'changed' on first sight."""
+        had = name in self._seen
+        was = self._seen.get(name)
+        self._seen[name] = value
+        return was, had and was != value
+
+    def _rose(self, name: str, value) -> float:
+        """How much a counter grew since it was last seen (0 on first sight or when it did not grow)."""
+        was, changed = self._changed(name, value)
+        try:
+            return max(float(value) - float(was), 0.0) if changed else 0.0
+        except (TypeError, ValueError):
+            return 0.0
 
     def enable(self, *devices, on: bool = True) -> dict:
         """Switch sensors on or off by id, by node name, or by kind (``enable("microphone", on=False)``)."""
@@ -354,6 +380,11 @@ class Collector:
         if self.links is not None and self._is_due("links", max(s["status_period_s"], 1.0), now):
             rows = [{"link": name, **{k: v for k, v in source.snapshot().items() if k != "link"}}
                     for name, source in list(self.links.sources.items())]
+            for r in rows:
+                was, changed = self._changed(f"link:{r['link']}", r.get("state"))
+                if changed:
+                    level = "note" if r.get("state") == "ok" else "error" if r.get("state") == "lost" else "warning"
+                    self.mark(f"{r['link']}: {was} \u2192 {r.get('state')}", level, key="links")
             self.store.push("links", rows=[{k: r.get(k) for k in ("link", "state", "age_s", "detail", "simulated")}
                                            for r in rows])
         over = self.bus_share() > s["bus_share_limit"]
@@ -446,10 +477,22 @@ class Collector:
             self._counts["failed"] += 1
             self._down[node] = time.monotonic() + self.DOWN_RETRY_S
             self.store.push("status", node, state="NO REPLY", error=str(exc))
+            was, changed = self._changed(f"state:{node}", "NO REPLY")
+            if changed:
+                self.mark(f"{node}: no reply (was {was})", "error", key=node)
             return
         if reply is None:
             return
         self._down.pop(node, None)
+        was, changed = self._changed(f"state:{node}", reply.get("state"))
+        if changed:
+            self.mark(f"{node}: {was} \u2192 {reply.get('state')}", "error" if reply.get("state") == "fault" else "note",
+                      key=node)
+        for field, text in (("dropped_samples", "blocks with samples dropped"), ("frame_errors", "bus frame errors"),
+                            ("io_errors", "card errors")):
+            grew = self._rose(f"{field}:{node}", reply.get(field))
+            if grew and reply.get("state") == "running":
+                self.mark(f"{node}: {grew:g} more {text}", "warning", key=node)
         if reply.get("local_us") is not None:
             self._clock[node] = time.time() - reply["local_us"] / 1e6
         extra = {}
@@ -489,8 +532,30 @@ class Collector:
             row = self.testpc() if callable(self.testpc) else self.testpc.call("live")
         except (OSError, ValueError) as exc:
             self.store.push("testpc", state="NO REPLY", error=str(exc))
+            if self._changed("state:testpc", "NO REPLY")[1]:
+                self.mark("test PC: agent does not answer", "error", key="testpc")
             return
         self.store.push("testpc", **row)
+        if self._changed("state:testpc", "answering")[1]:
+            self.mark("test PC: agent answers again", "note", key="testpc")
+        first = "burst_seen" not in self._seen       # counts already there when watching began are not news
+        self._seen["burst_seen"] = True
+        for outcome, count in (row.get("burst_counts") or {}).items():
+            if not first:
+                self._seen.setdefault(f"burst:{outcome}", 0)
+            grew = self._rose(f"burst:{outcome}", count)
+            if grew and outcome != "ok":
+                self.mark(f"test PC: {grew:g} load job{'s' if grew > 1 else ''} ended as {outcome.replace('_', ' ')}",
+                          "error", key="testpc", source="burst")
+        was, changed = self._changed("burst_running", bool(row.get("burst_running")))
+        if changed:
+            self.mark("test PC: load jobs " + ("started" if row.get("burst_running") else "stopped"), "note", key="testpc")
+        gpu = row.get("gpu") or {}
+        if gpu.get("pcie.link.gen.current") is not None:
+            link = f"PCIe {gpu['pcie.link.gen.current']:g} x{gpu.get('pcie.link.width.current', 0):g}"
+            was, changed = self._changed("gpu_link", link)
+            if changed:
+                self.mark(f"test PC: GPU link {was} \u2192 {link}", "error", key="testpc")
 
 
 class SimulatedTestPC:

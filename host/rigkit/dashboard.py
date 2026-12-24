@@ -107,13 +107,17 @@ class Dashboard:
                 self.close_connection = True
 
             def do_POST(self):
-                if self.path != "/settings":
+                if self.path not in ("/settings", "/mark"):
                     return self._json(404, {"error": "not found"})
                 if board.source is None or not (board.remote_control or self._local()):
                     return self._json(403, {"error": "settings can be changed from the laptop only"})
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
                     changes = json.loads(self.rfile.read(length) or b"{}")
+                    if self.path == "/mark":
+                        if not hasattr(board.source, "mark"):
+                            return self._json(400, {"error": "marks are added during a live session"})
+                        return self._json(200, {"mark": board.source.mark(changes["text"], changes.get("level", "note"))})
                     self._json(200, {"settings": board.source.set(**changes)})
                 except (TypeError, ValueError, KeyError) as exc:
                     self._json(400, {"error": f"{type(exc).__name__}: {exc}"})
@@ -142,6 +146,10 @@ class LiveSession:
 
     def set(self, **changes) -> dict:
         return self.source.set(**changes)
+
+    def mark(self, text: str, level: str = "note") -> dict:
+        """A note on the record, shown as a line across every time plot (live sessions)."""
+        return self.source.mark(text, level)
 
     def stop(self) -> None:
         self.source.stop()

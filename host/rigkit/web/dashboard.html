@@ -103,6 +103,9 @@ body.show .grid.nodes, body.show .grid.tiles { grid-template-columns: repeat(aut
 <h2 id="linkh" hidden>Links</h2><div class="grid" id="links" style="grid-template-columns:1fr" hidden><div class="card"><table id="linktable"></table></div></div>
 <h2 id="pch" hidden>Computer under test</h2><div class="grid tiles" id="pc"></div>
 <h2 id="camh" hidden>Cameras</h2><div class="grid" id="cams"></div>
+<h2 id="markh" hidden>Events</h2><div class="grid" id="marks" style="grid-template-columns:1fr" hidden><div class="card">
+  <div class="eng" id="markadd" style="display:flex;gap:8px;margin-bottom:8px"><input id="marktext" maxlength="300" placeholder="Note for the record, for example: generator 2 switched on" style="flex:1;background:var(--page);color:var(--ink);border:1px solid var(--axis);border-radius:6px;padding:4px 8px;font:inherit"><button id="markbtn">Add note</button></div>
+  <table id="marktable"></table></div></div>
 <h2>Sensors</h2><div class="grid" id="sensors"></div>
 <details><summary>Latest values as a table</summary><div class="card"><table id="table"></table></div></details>
 <div id="notes"></div>
@@ -118,7 +121,8 @@ const SERIES = ["--s1", "--s2", "--s3", "--s4", "--s5", "--s6"];   // fixed orde
 const $ = id => document.getElementById(id);
 const tip = $("tip");
 let since = 0, meta = {}, settings = {}, controls = false, tNow = 0, tFirst = Infinity, dirty = true;
-const nodes = {}, sensors = {}, charts = [], pc = { rows: [], tiles: {} }, notes = [];
+const nodes = {}, sensors = {}, charts = [], pc = { rows: [], tiles: {} }, notes = [], marks = [];
+const LEVEL = { note: ["ink2", "\u25C6", "note"], warning: ["warning", "\u25B2", "warning"], error: ["critical", "\u2716", "error"] };
 
 function fmt(v, digits) {
   if (v === null || v === undefined || Number.isNaN(v)) return "\u2013";
@@ -181,6 +185,14 @@ class Chart {
       g.stroke();
     }
     g.restore();
+    const near = [];
+    if (o.marks) for (const m of marks) {            // events: a line across the plot, a small flag at the top
+      if (m.t < x0 || m.t > x1) continue;
+      const X = Math.round(this.px(m.t)) + .5, col = css("--" + (LEVEL[m.level] || LEVEL.note)[0]);
+      g.strokeStyle = col; g.globalAlpha = .7; g.lineWidth = 1; g.beginPath(); g.moveTo(X, r.t); g.lineTo(X, r.t + r.h); g.stroke(); g.globalAlpha = 1;
+      g.fillStyle = col; g.beginPath(); g.moveTo(X - 4, r.t - 2); g.lineTo(X + 4, r.t - 2); g.lineTo(X, r.t + 5); g.closePath(); g.fill();
+      if (this.hover && Math.abs(this.hover.clientX - cv.getBoundingClientRect().left - X) < 6) near.push(m);
+    }
     if (this.hover && this.series.length) {
       const box = cv.getBoundingClientRect(), mx = this.hover.clientX - box.left;
       const ref = this.series.reduce((a, b) => b.x.length > a.x.length ? b : a); let best = -1, bd = Infinity;
@@ -188,7 +200,7 @@ class Chart {
       if (best >= 0) {
         const X = Math.round(this.px(ref.x[best])) + .5; g.strokeStyle = css("--ink2"); g.lineWidth = 1; g.beginPath(); g.moveTo(X, r.t); g.lineTo(X, r.t + r.h); g.stroke();
         const xv = ref.x[best];
-        tip.innerHTML = `<div style="color:var(--ink2)">${o.tipx ? o.tipx(xv) : fmt(xv)}</div>` + this.series.map(s => { let k = best; if (s !== ref) { k = 0; let d = Infinity; for (let i = 0; i < s.x.length; i++) { const e = Math.abs(s.x[i] - xv); if (e < d) { d = e; k = i; } } } return `<div><i style="background:${s.color}"></i>${s.name}: <b class="mono">${fmt(s.y[k])}</b> ${o.unit || ""}</div>`; }).join("");
+        tip.innerHTML = `<div style="color:var(--ink2)">${o.tipx ? o.tipx(xv) : fmt(xv)}</div>` + this.series.map(s => { let k = best; if (s !== ref) { k = 0; let d = Infinity; for (let i = 0; i < s.x.length; i++) { const e = Math.abs(s.x[i] - xv); if (e < d) { d = e; k = i; } } } return `<div><i style="background:${s.color}"></i>${s.name}: <b class="mono">${fmt(s.y[k])}</b> ${o.unit || ""}</div>`; }).join("") + near.slice(-4).map(m => `<div style="margin-top:4px"><span style="color:var(--${(LEVEL[m.level] || LEVEL.note)[0]})">${(LEVEL[m.level] || LEVEL.note)[1]}</span> ${clock(m.t)} ${esc(m.text)}</div>`).join("");
         tip.style.display = "block"; tip.style.left = Math.min(this.hover.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px"; tip.style.top = (this.hover.clientY + 14) + "px";
       }
     }
@@ -197,7 +209,8 @@ class Chart {
 const span = () => +$("span").value;
 const SLOW = new Set(["temperature", "gps"]), LABEL = { rms: "RMS", mean: "mean", range: "range" };
 const ago = (v, x1) => { const d = Math.round(x1 - v); return d <= 0 ? "now" : d >= 60 ? "\u2212" + (d / 60).toFixed(d % 60 ? 1 : 0) + " min" : "\u2212" + d + " s"; };
-const trendOpt = extra => Object.assign({ x0: () => Math.max(tNow - span(), Math.min(tFirst, tNow - 30)), x1: () => tNow, xfmt: ago, tipx: clock }, extra);
+const esc = t => String(t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const trendOpt = extra => Object.assign({ marks: true, x0: () => Math.max(tNow - span(), Math.min(tFirst, tNow - 30)), x1: () => tNow, xfmt: ago, tipx: clock }, extra);
 
 function post(changes) { fetch("/settings", { method: "POST", body: JSON.stringify(changes) }).then(r => r.json()).then(j => { if (j.settings) { settings = j.settings; syncControls(); } else if (j.error) note(tNow, j.error); }); }
 function note(t, text) { notes.unshift(clock(t || Date.now() / 1000) + "  " + text); notes.length = Math.min(notes.length, 30); $("notes").innerHTML = notes.map(n => "<div>" + n.replace(/</g, "&lt;") + "</div>").join(""); }
@@ -248,7 +261,7 @@ function onWave(e) {
   const s = sensorCard(e.key), plots = s.el.querySelector(".plots");
   if (s.waveLab) s.waveLab.textContent = "Waveform, reduced to " + Math.round(e.rate_hz) + " Hz";
   if (!s.wave) { const lab = s.waveLab = document.createElement("div"); lab.className = "sub"; lab.textContent = "Waveform, reduced to " + Math.round(e.rate_hz) + " Hz"; plots.appendChild(lab);
-    s.wave = new Chart(plots, { height: 110, x0: () => tNow - 20, x1: () => tNow, xfmt: ago, tipx: clock, unit: e.unit }); s.wave.series = chanSeries(s, e.channels); }
+    s.wave = new Chart(plots, { height: 110, marks: true, x0: () => tNow - 20, x1: () => tNow, xfmt: ago, tipx: clock, unit: e.unit }); s.wave.series = chanSeries(s, e.channels); }
   e.samples.forEach((col, i) => { const sr = s.wave.series[i]; if (!sr) return; for (let k = 0; k < col.length; k++) { sr.x.push(e.t + k / e.rate_hz); sr.y.push(col[k]); } while (sr.x.length && sr.x[0] < tNow - 25) { sr.x.shift(); sr.y.shift(); } });
 }
 function onSpectrum(e) {
@@ -298,10 +311,19 @@ function onPc(e) {
 const LINK = { ok: ["good", "\u25CF"], waiting: ["ink2", "\u25CB"], stale: ["warning", "\u25D0"], "time off": ["warning", "\u25D0"] };
 function onLinks(e) {
   $("linkh").hidden = $("links").hidden = !e.rows.length;
-  const esc = t => String(t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
   $("linktable").innerHTML = "<tr><th>Link</th><th>State</th><th>Last heard</th><th style='text-align:left'>Detail</th></tr>" + e.rows.map(r => { const st = LINK[r.state] || ["critical", "\u2716"];
     return `<tr><td>${esc(r.link)}</td><td><span class="state"><span style="color:var(--${st[0]})">${st[1]}</span> ${esc(r.state)}</span></td><td class="mono">${r.age_s == null ? "\u2013" : r.age_s.toFixed(1) + " s ago"}</td><td style="text-align:left">${esc(r.detail)}${r.simulated ? " (simulated)" : ""}</td></tr>`; }).join("");
 }
+function onMark(e) {
+  marks.push(e); if (marks.length > 300) marks.shift();
+  $("markh").hidden = $("marks").hidden = false;
+  $("marktable").innerHTML = "<tr><th>Time</th><th>Level</th><th style='text-align:left'>Source</th><th style='text-align:left'>What happened</th></tr>" + marks.slice(-40).reverse().map(m => { const lv = LEVEL[m.level] || LEVEL.note;
+    return `<tr><td class="mono">${clock(m.t)}</td><td><span class="state"><span style="color:var(--${lv[0]})">${lv[1]}</span> ${lv[2]}</span></td><td style="text-align:left">${esc(m.key)}</td><td style="text-align:left">${esc(m.text)}</td></tr>`; }).join("");
+}
+function addMark() { const box = $("marktext"), text = box.value.trim(); if (!text) return; box.value = "";
+  fetch("/mark", { method: "POST", body: JSON.stringify({ text }) }).then(r => r.json()).then(j => { if (j.error) note(tNow, j.error); }); }
+$("markbtn").addEventListener("click", addMark);
+$("marktext").addEventListener("keydown", e => { if (e.key === "Enter") addMark(); });
 function fillSelect(sel, values, label, current) {
   if (sel.dataset.filled !== String(values)) { sel.innerHTML = values.map(v => `<option value="${v}">${label(v)}</option>`).join(""); sel.dataset.filled = String(values); }
   if (current != null && document.activeElement !== sel) { if (![...sel.options].some(o => +o.value === +current)) sel.add(new Option(label(current), current)); sel.value = current; }
@@ -310,6 +332,8 @@ function syncControls() {
   const replay = meta.mode === "replay";
   $("controls").style.display = controls && !document.body.classList.contains("show") ? "" : "none";
   $("livectl").hidden = replay; $("replayctl").hidden = !replay;
+  $("markadd").style.display = controls && !replay ? "flex" : "none";
+  if (controls && !replay && !document.body.classList.contains("show")) $("markh").hidden = $("marks").hidden = false;
   document.querySelectorAll(".tog").forEach(el => el.style.display = controls && !replay && !el.hidden ? "" : "none");
   const per = v => v < 1 ? (1 / v) + " per s" : v == 1 ? "every 1 s" : "every " + v + " s";
   document.querySelectorAll("select[data-set]").forEach(sel => { const k = sel.dataset.set; if (k === "replay_speed") fillSelect(sel, meta.speeds || [1], v => v + "\u00D7", settings[k]); else if (k === "live_rate_hz") fillSelect(sel, meta.live_rates_hz || [50], v => v + " Hz", settings[k]); else fillSelect(sel, meta.periods_s || [1], per, settings[k]); });
@@ -320,7 +344,7 @@ $("pause").addEventListener("click", () => post({ paused: !settings.paused }));
 $("restart").addEventListener("click", () => post({ restart: true }));
 $("metric").addEventListener("change", () => { dirty = true; }); $("span").addEventListener("change", () => { dirty = true; });
 
-function reset() { for (const k in sensors) delete sensors[k]; $("sensors").innerHTML = ""; for (const k in nodes) delete nodes[k]; $("nodes").innerHTML = ""; pc.tiles = {}; $("pc").innerHTML = ""; charts.length = 0; $("linkh").hidden = $("links").hidden = true; }
+function reset() { for (const k in sensors) delete sensors[k]; $("sensors").innerHTML = ""; for (const k in nodes) delete nodes[k]; $("nodes").innerHTML = ""; pc.tiles = {}; $("pc").innerHTML = ""; charts.length = 0; $("linkh").hidden = $("links").hidden = true; marks.length = 0; $("markh").hidden = $("marks").hidden = true; }
 function handle(e) {
   if (e.t > 1e6) { tNow = Math.max(tNow, e.t); tFirst = Math.min(tFirst, e.t); }
   if (e.kind === "status") { const n = nodeCard(e.key); n.last = e; n.seen = e.t; }
@@ -330,6 +354,7 @@ function handle(e) {
   else if (e.kind === "testpc") onPc(e);
   else if (e.kind === "bus") $("bus").textContent = "bus " + Math.round(100 * e.share) + " % of " + Math.round(100 * e.limit) + " % allowed" + (e.timeouts ? " \u00B7 " + e.timeouts + " timeouts" : "") + (e.skipped ? " \u00B7 " + e.skipped + " polls skipped" : "");
   else if (e.kind === "links") onLinks(e);
+  else if (e.kind === "mark") onMark(e);
   else if (e.kind === "note") note(e.t, e.text || "");
   else if (e.kind === "replay") { if (e.state === "playing") { reset(); tNow = 0; tFirst = Infinity; } $("mode").textContent = "REPLAY" + (e.state === "finished" ? " \u00B7 finished" : ""); }
 }

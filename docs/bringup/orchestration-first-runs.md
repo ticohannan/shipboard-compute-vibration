@@ -1,0 +1,92 @@
+# Orchestration software: first runs on hardware
+
+Goal: take every part of `docs/design/orchestration.md` that has only run against simulated nodes, pretend devices or written files, and show it on the real thing, in an order where each stage needs only what the stages before it have shown. Each line is one check with what to run and what counts as a pass.
+
+State of the software: all of it is tested without hardware (stage 0). The limits and times below are *assumed* settings or *calculated* from them unless marked otherwise; none is *measured*. Results do not go in this file: record them, with the date, who measured and the commit used, in the project's private repository.
+
+Other plans this one leans on: the sensor guides in this folder for each part, `heartbeat-links.md` for the heartbeats and the link-status board, and `bus-roles.md` for who is bus master and how that changes.
+
+| Stage | Needs |
+| --- | --- |
+| 0 | Any computer, then the orchestration laptop |
+| 1 | One Teensy 4.1 with its sensors and card, one USB RS485 adapter |
+| 2 | The second Teensy |
+| 3 | The Pi with GPS, RS485 and the temperature probes |
+| 4 | The test PC on the LAN |
+| 5 | The cameras |
+| 6 | Everything together |
+
+## 0. Without hardware
+
+1. `python -m pytest host/tests -q` passes on a development computer (the firmware tests need `g++`).
+2. On the orchestration laptop (Windows 10 or 11, WinPython 3.12, no internet): the same command passes; tests that need `g++` or a pseudo-terminal are skipped.
+3. The notebook runs from top to bottom with `SIMULATE = True` and no cell shows an error.
+4. Section 12.0: the page opens in the laptop's browser, every panel fills, and the mark "simulated data" shows. Change a poll rate on the page and in the notebook menu: each follows the other within a second.
+5. Arm the practice run, tick `signal` on one vibration sensor: a waveform and a spectrum appear on its card. Untick it: the waveform stops growing.
+6. Type a note into the events panel: it appears in the list and as a line on every time plot.
+7. Section 13.2: the replay page plays the practice session; speed, pause and restart work.
+8. `?view=show` on a second screen: no menus, readable from across a room.
+
+## 1. One logger, laptop as bus master
+
+Follow the part guides first, so each sensor is known to work with its bring-up sketch.
+
+1. Flash `firmware/teensy/rig_node`; over USB serial give it its address and name (`id 2 teensy_a`); `status` lists the card and no streams yet.
+2. Notebook sections 1 to 4 with `SIMULATE = False`: the node answers PING and IDENT.
+3. Section 5.2 at 115,200 baud: no lost frames, retries or CRC errors at any payload size. Repeat at each higher rate both ends support and note the highest that stays clean on the real cable.
+4. Section 5.3: `spi_whoami` (or `i2c_scan`) finds every configured sensor; `bus_speed` reports each stream within 1 % of its nominal rate (the IIS3DWB's own tolerance, *documented* in its datasheet).
+5. Section 5.4: card write speed well above the node's data rate (the design assumes 20 MB/s against 0.48 MB/s).
+6. Section 7.1: a 2 s capture of every sensor looks as the part guide says it should (1 g on the axis that points up, a tap shows).
+7. Section 11.3: the configuration is stored and the node reports the same hash, also after a power cycle.
+8. Section 6: ten time marks give a clock rate error within the crystal's tolerance and residuals of a few hundred microseconds or less (*calculated* from the 200 µs receive timer).
+9. A two-minute run: STATUS shows `running`, `dropped_samples` stays 0, the run file reads without problems, and `summary()` shows no flagged blocks and no sequence gaps.
+10. The same with the live dashboard open at its default rates: still 0 dropped. This is the first real test of PEEK and STATUS during a run.
+11. The same with `signal` ticked for every vibration sensor at 100 Hz: still 0 dropped, the waveform moves when the board is tapped, and the bus share on the page stays under its limit. If blocks are flagged here and not in check 10, the reduced signal costs too much processor time at this rate: repeat at 50 Hz and note both.
+12. Leave a live sensor unread (pause the collector for 10 s, then resume): the waveform continues without the node having been restarted.
+13. Two hours on the final card with the dashboard open: no flagged blocks, time marks in the file to the end, and the storage "room for" figure on the page falls by two hours.
+14. Pull the card during a run: the node goes to `fault`, the page shows an error mark, and the file up to that point still reads.
+
+## 2. The second logger
+
+1. Stage 1, checks 1 to 9, for this node.
+2. Run for 30 minutes with all its sensors: the node must still answer at the end. This is the check for the I2C read inside the sampling interrupt next to the audio library (`docs/design/fault-checks.md`).
+3. Both loggers on one cable with the laptop as master, termination as configured: section 5.2 again, clean for both.
+4. A ten-minute run on both, started with one ARM time: the two run files start within the time-mark accuracy of each other.
+
+## 3. The Pi
+
+1. Set up as `host/pi/README.md` describes. Self-tests `pps`, `gps` and `chrony` pass: edges counted, a fix, chrony locked to PPS.
+2. `onewire_scan` finds every probe and reports the read method `bulk` with a pass time near one conversion (0.75 s at 12 bits, *documented* in the DS18B20 datasheet). If it reports `one by one`, readings come every 2 to 3 s with three probes: note the kernel version.
+3. Warm one probe by hand: its card on the page follows within 3 s, and the other probes do not move.
+4. Laptop through the Pi (`BUS_URL = "socket://<pi>:5485"`): sections 4 to 6 give the same results as with the laptop as master.
+5. Time marks from the Pi: clock fits as in stage 1, check 8. With the PPS also wired to a Teensy pin, compare the node's fitted UTC of a PPS edge with the true second.
+6. The heartbeat stages of `heartbeat-links.md`.
+7. With the dashboard open through the Pi for ten minutes: note the bus share at the default rates and compare with the quarter of the bus the design calculates.
+
+## 4. The test PC
+
+1. Start the agent (`host/testpc/README.md`); section 10 connects, and the Windows time service follows the Pi.
+2. `diag_snapshot` writes the inventory; `diag_start` leaves `gpu_log.csv` and `perf_log.csv` growing once a second.
+3. The agent's `live` call returns a `gpu` row and a `perf` row with `cpu_percent` and `memory_available_mb`; the test PC tiles on the page fill and move when a load starts. Counter names differ between Windows languages: if a tile stays empty, note the names in `perf_log.csv`.
+4. Reference pass of every load at rest: every kind that should run does, GPU kinds included.
+5. A ten-minute burst: counts rise on the page; stop the agent's process: an error mark appears within a few seconds and the bus polls carry on; start it again: a note mark.
+6. `diag_events` lists what Windows recorded; nothing unexpected at rest.
+
+## 5. The cameras
+
+1. Section 9: each camera passes for brightness, glare and sharpness with the case closed and its lighting on, and finds every tag it should.
+2. Dashboard with `cameras=True`: both pictures are live with the tags outlined, and moving a tagged part by hand moves its `tag` plot.
+3. `record_video=True` for five minutes: each `.avi` plays, and its frame list has one line per frame at the configured rate with no gaps longer than two frame periods.
+4. Flash a light seen by the camera and tap an accelerometer at the same instant: the offset between the frame time and the sensor time is the camera's delay; note it.
+
+## 6. Everything together
+
+1. Notebook sections 2 to 11 in order; the go / no-go table passes.
+2. A one-hour run with the load, the dashboard, the link-status board and one or two sensors on `signal`: no flagged blocks on either logger, no error marks that were not caused on purpose.
+3. During the run, type in what is done (a door closed, the case tapped): each note sits at the right place on the plots.
+4. During the run, halve and double the poll rates from the page: the bus share follows, and nothing else changes.
+5. After the run, copy the loggers' run files into the session folder and replay: the full-rate waveform shows the taps at the times of the notes. Give the test PC's time offset (`testpc_utc_offset_s`) and check that its GPU plot lines up with the load's start.
+6. Replay the same session before copying the run files: the page still shows statistics, the reduced signal and all marks from `live.jsonl`.
+7. Change one value and start the next session (section 14): the session log lists exactly that change.
+
+Prepared with assistance from AI.

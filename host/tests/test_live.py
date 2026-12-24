@@ -490,3 +490,83 @@ def test_page_switches_the_live_signal_and_replay_shows_what_was_recorded_live(r
         rig.stop()
     player = replay.Replay(live.LiveStore(), tmp_path)       # no run files copied: the live record is all there is
     assert any(e["kind"] == "wave" and e["key"] == "mic_left" for e in player.events())
+
+
+# ---- marks: things worth a second look, on the record and on the plots -------------------------------
+
+def test_marks_from_loggers_test_pc_links_and_operator(rig, tmp_path):
+    from rigkit import heartbeat
+
+    answer = {"burst_running": True, "burst_counts": {"ok": 5}, "gpu": {"pcie.link.gen.current": 5.0, "pcie.link.width.current": 16.0}}
+    state = {"ok": True}
+
+    def poll():
+        if not state["ok"]:
+            raise OSError("gone")
+        return {"utc_ns": time.time_ns()}
+
+    board = heartbeat.Board()
+    board.add("LAN: x", heartbeat.Poller("LAN: x", poll, period_s=30, lost_after=1))
+    store = live.LiveStore(log_path=tmp_path / "live.jsonl")
+    col = live.Collector(rig, store, testpc=lambda: dict(answer), links=board)
+    try:
+        board.sources["LAN: x"].poll_once()
+        col.poll_once(now=0.0)
+        assert kinds(store, "mark") == []                                  # first sight of everything: nothing changed yet
+        start_run(rig)
+        answer["burst_counts"] = {"ok": 9, "wrong_result": 2}
+        answer["gpu"] = {"pcie.link.gen.current": 4.0, "pcie.link.width.current": 16.0}
+        node_a = next(n for n in rig.bus.transport.nodes if n.name == "teensy_a")
+        node_a.dropped_samples = 3
+        state["ok"] = False
+        board.sources["LAN: x"].poll_once()
+        col.poll_once(now=10.0)
+        col.mark("generator 2 on")
+        with pytest.raises(ValueError):
+            col.mark("x", level="catastrophe")
+        texts = {(e["key"], e["level"]): e["text"] for e in kinds(store, "mark")}
+        assert texts[("teensy_a", "note")] == "teensy_a: idle \u2192 running"
+        assert texts[("teensy_a", "warning")] == "teensy_a: 3 more blocks with samples dropped"
+        assert any(e["text"] == "test PC: 2 load jobs ended as wrong result" and e.get("source") == "burst"
+                   for e in kinds(store, "mark"))
+        assert any(e["text"] == "test PC: GPU link PCIe 5 x16 \u2192 PCIe 4 x16" and e["level"] == "error" for e in kinds(store, "mark"))
+        assert texts[("links", "error")] == "LAN: x: ok \u2192 lost" and texts[("operator", "note")] == "generator 2 on"
+        n = len(kinds(store, "mark"))
+        col.poll_once(now=20.0)
+        assert len(kinds(store, "mark")) == n                              # nothing new: no repeats
+        rig.bus.transport.nodes.remove(node_a)                             # the logger goes silent
+        col.poll_once(now=30.0)
+        assert kinds(store, "mark")[-1]["text"] == "teensy_a: no reply (was running)" and kinds(store, "mark")[-1]["level"] == "error"
+    finally:
+        board.stop()
+
+
+def test_marks_from_the_page_and_in_replay(rig, tmp_path):
+    sess = start_live(rig, tmp_path, port=0)
+    try:
+        code, reply = post(sess.url + "mark", {"text": "wave from port side <b>"})
+        assert code == 200 and reply["mark"]["kind"] == "mark" and reply["mark"]["key"] == "operator"
+        assert post(sess.url + "mark", {"text": "x", "level": "nonsense"})[0] == 400
+        sess.mark("second note", "warning")
+        sess.source.mark("counted live", "error", key="testpc", source="burst")
+    finally:
+        sess.stop()
+    (tmp_path / "testpc").mkdir()
+    now_ns = time.time_ns()
+    (tmp_path / "testpc" / "burst.jsonl").write_text("\n".join(json.dumps(x) for x in [
+        {"header": True}, {"kernel": "cpu_int_matmul", "outcome": "ok", "end_utc_ns": now_ns},
+        {"kernel": "gpu_int_matmul", "outcome": "wrong_result", "end_utc_ns": now_ns + 1_000_000}]))
+    (tmp_path / "testpc" / "events.json").write_text(json.dumps([
+        {"utc": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z", "provider": "nvlddmkm", "id": 13, "class": "gpu_driver_error"},
+        {"utc": "not a time", "provider": "x", "id": 1, "class": "other"}]))
+    found = [e for e in replay.Replay(live.LiveStore(), tmp_path).events() if e["kind"] == "mark"]
+    texts = [e["text"] for e in found]
+    assert "wave from port side <b>" in texts and "second note" in texts
+    assert "test PC: load job gpu_int_matmul ended as wrong result" in texts
+    assert "Windows: gpu driver error (nvlddmkm 13)" in texts
+    assert "counted live" not in texts and len(found) == 4        # the job file is here: its own times are used instead
+    board = start_replay(tmp_path, speed=1000, port=0)
+    try:
+        assert post(board.url + "mark", {"text": "x"})[0] == 400  # a replay takes no new marks
+    finally:
+        board.stop()

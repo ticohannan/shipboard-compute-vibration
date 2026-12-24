@@ -6,7 +6,9 @@ Sources found in a session folder (and its ``testpc`` subfolder):
 * run files (``*.rkr``): every stream at its full recorded rate. For each window the replay gives
   the same statistics as the live view, plus a waveform reduced to ``wave_rate_hz`` and a spectrum.
 * ``gpu_log.csv`` and ``perf_log.csv`` from the test PC,
-* ``live.jsonl``: the node status and test PC events the collector recorded during the run, and its
+* ``burst.jsonl`` and ``events.json`` from the test PC: every load job that did not end as ok and
+  every event Windows recorded, as marks,
+* ``live.jsonl``: the node status, link rows, marks and test PC events the collector recorded, and its
   sensor statistics and reduced live signal for any sensor whose run file is not in the folder (still
   on a logger's card).
 
@@ -189,7 +191,49 @@ def _parse_time(fmt: str, utc_offset_s: float):
 def find_sources(folder) -> dict:
     folder = Path(folder)
     return {"runs": sorted(folder.rglob("*.rkr")), "gpu": sorted(folder.rglob("gpu_log.csv")),
-            "perf": sorted(folder.rglob("perf_log.csv")), "live": sorted(folder.rglob("live.jsonl"))}
+            "perf": sorted(folder.rglob("perf_log.csv")), "live": sorted(folder.rglob("live.jsonl")),
+            "jobs": sorted(folder.rglob("burst.jsonl")), "windows": sorted(folder.rglob("events.json"))}
+
+
+BAD_WINDOWS_EVENTS = {"hardware_fatal", "gpu_driver_error", "gpu_driver_reset", "unexpected_restart", "system_crash",
+                      "storage_error"}
+
+
+def job_marks(path):
+    """One mark per load job that did not end as ok, at the job's own end time."""
+    import json
+
+    out = []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("header") or row.get("outcome") in (None, "ok") or not row.get("end_utc_ns"):
+            continue
+        out.append({"t": row["end_utc_ns"] / 1e9, "kind": "mark", "key": "testpc", "level": "error", "source": "burst",
+                    "text": f"test PC: load job {row.get('kernel', '')} ended as {row['outcome'].replace('_', ' ')}"})
+    return sorted(out, key=lambda e: e["t"])
+
+
+def windows_marks(path):
+    """One mark per event Windows recorded (``events.json`` from the test PC agent)."""
+    import json
+    from datetime import datetime, timezone
+
+    out = []
+    for e in json.loads(Path(path).read_text(encoding="utf-8")):
+        try:
+            when = datetime.fromisoformat(str(e.get("utc")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        kind = e.get("class", "other")
+        out.append({"t": when.timestamp(), "kind": "mark", "key": "testpc",
+                    "level": "error" if kind in BAD_WINDOWS_EVENTS else "warning",
+                    "text": f"Windows: {kind.replace('_', ' ')} ({e.get('provider')} {e.get('id')})"})
+    return sorted(out, key=lambda e: e["t"])
 
 
 class Replay:
@@ -229,9 +273,13 @@ class Replay:
                     for p in self.sources["gpu"]]
         streams += [_csv_events(p, "perf", _parse_time("%m/%d/%Y %H:%M:%S.%f", self.testpc_utc_offset_s))
                     for p in self.sources["perf"]]
+        streams += [iter(job_marks(p)) for p in self.sources["jobs"]]
+        streams += [iter(windows_marks(p)) for p in self.sources["windows"]]
         for p in self.sources["live"]:
-            # Sensor statistics recorded live are used only for sensors no run file here covers.
-            recorded = [e for e in livemod.read_log(p) if e.get("kind") in ("status", "testpc", "bus", "note")
+            # Sensor statistics recorded live are used only for sensors no run file here covers, and marks
+            # counted from the load jobs only when the job file itself is not here.
+            recorded = [e for e in livemod.read_log(p) if e.get("kind") in ("status", "testpc", "bus", "note", "links")
+                        or (e.get("kind") == "mark" and not (self.sources["jobs"] and e.get("source") == "burst"))
                         or (e.get("kind") in ("stats", "wave", "spectrum") and e.get("key") not in self.covered)]
             streams.append(iter(recorded))
         return heapq.merge(*streams, key=lambda e: e["t"])
