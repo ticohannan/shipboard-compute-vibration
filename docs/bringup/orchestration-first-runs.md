@@ -142,7 +142,7 @@ Each check names what to note; none of these has run on hardware.
 
 **Swing arm** (`servo-swing-arm.md`).
 
-14e. `to 30`, `to -30` on the servo sketch: the measured angle between them is 60°; if not, correct `TRAVEL_DEG`.
+14e. `to 30`, `to -30` on the servo sketch: the measured angle between them is 60°; if not, correct it with `slope` (open-servo-shaker, `docs/first-run.md`, section 4).
 14f. An inertial sensor on the arm, 30° at 1 Hz for a minute: `swingarm.check_imu` gives ratios within a few percent of 1. Note them, the real swing against the command, and `third_order`.
 14g. A tag on the arm, camera along the shaft: `tag_swing` agrees with the sensor's swing; note `camera_offset_ms` beside the LED's `delay_ms`.
 

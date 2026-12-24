@@ -1,9 +1,11 @@
 # Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
-"""The swing arm: kinematics, and the checks against a made-up swing whose content is known."""
+"""The swing arm adapter: the checks of the package servoshaker, on this project's run files."""
 import numpy as np
 import pytest
 
-from rigkit import practice, swingarm
+pytest.importorskip("servoshaker")      # the swing-arm checks are an optional part of rigkit
+
+from rigkit import practice, swingarm  # noqa: E402
 from rigkit.dataset import Dataset
 
 

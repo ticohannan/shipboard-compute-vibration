@@ -115,7 +115,7 @@ host/
     compose.py              video with the sensor traces under the camera picture
     catalogue.py            all sessions in one table
     caltrack.py             resting readings before and after, stored calibration values over time
-    swingarm.py             a sensor on a swinging arm: what it should read, what it read, what the camera saw
+    swingarm.py             a sensor on a swinging arm: reads a session and hands it to the package servoshaker (optional)
   laptop/
     orchestration.ipynb     the notebook
     configs/bench_example.json
@@ -129,7 +129,6 @@ firmware/teensy/rig_node/   logger firmware, version 1
     rig_board.cpp           Teensy 4.1 board layer: RS485, microSD, sensor drivers, sampling interrupt
     rig_node.ino            description and wiring only (kept empty of code)
     host_test/emulator.cpp  the same node code with a pretend board, for the tests
-firmware/teensy/servo_swing/  swings an arm on a servo as a sine, for the swing-arm checks (section 14)
 ```
 
 ## 5. Configuration file
@@ -766,7 +765,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 - **Accelerometer, six positions.** Each axis up, then down, gravity as reference: offset = (up + down) / 2, sensitivity = (up − down) / 2, as planned in `docs/bringup/iis3dwb-teensy41.md`. The result also reports the largest reading on the two axes that should read their offset, which shows a tilted fixture.
 - **Tilt.** Roll and pitch from the static accelerometer reading against reference angles; the table gives the error at each angle.
 - **Microphone.** Two captures, quiet and loudest expected. Digital gain brings the loud peak to 12 dB below full scale; the event threshold sits 10 dB above the quiet floor (both margins *assumed*). The ICS-43434 has fixed sensitivity, so gain here is a digital factor applied by the logger. A clipped loud capture is reported, because gain cannot fix it.
-- **Swing arm.** Without a shaker, an arm on a servo swings a sensor as a sine at a measured distance r from the shaft (`firmware/teensy/servo_swing`, `docs/bringup/servo-swing-arm.md`). The readings then follow from geometry: rotation rate A·2πf, r·A·(2πf)² along the direction of swing and r·(A·2πf)²/2 along the arm at twice the frequency, with gravity's share added when the shaft is horizontal. A servo does not follow its command exactly, so the reference is the inertial sensor's own gyroscope: `swingarm.check_imu` takes the real swing from the rotation rate and sets the accelerometer's readings beside what that swing and r give; `check_accelerometer` does the same for a sensor without a gyroscope, against the swing found elsewhere. A camera looking along the shaft at a tag on the arm measures the swing a third time (`tag_swing`: pivot, radius in pixels, amplitude), which checks the tag tracking against a known motion, and the phase of the swing as camera and sensor saw it gives the camera's delay to a small share of a frame (`camera_offset_ms`). This is a check of scale, sign, axes and timing at a few hertz and a fraction of a g; it says nothing about the sensors at the frequencies of machinery vibration, for which gravity (six positions) and the sensors' data sheets remain the references.
+- **Swing arm.** Without a shaker, an arm on a servo swings a sensor as a sine at a measured distance r from the shaft (the project [open-servo-shaker](https://github.com/ticohannan/open-servo-shaker) has the arm, its firmware and the formulas; `docs/bringup/servo-swing-arm.md` says how it is used here). The readings then follow from geometry: rotation rate A·2πf, r·A·(2πf)² along the direction of swing and r·(A·2πf)²/2 along the arm at twice the frequency, with gravity's share added when the shaft is horizontal. A servo does not follow its command exactly, so the reference is the inertial sensor's own gyroscope: `swingarm.check_imu` takes the real swing from the rotation rate and sets the accelerometer's readings beside what that swing and r give; `check_accelerometer` does the same for a sensor without a gyroscope, against the swing found elsewhere. A camera looking along the shaft at a tag on the arm measures the swing a third time (`tag_swing`: pivot, radius in pixels, amplitude), which checks the tag tracking against a known motion, and the phase of the swing as camera and sensor saw it gives the camera's delay to a small share of a frame (`camera_offset_ms`). This is a check of scale, sign, axes and timing at a few hertz and a fraction of a g; it says nothing about the sensors at the frequencies of machinery vibration, for which gravity (six positions) and the sensors' data sheets remain the references.
 - **Current transducer.** First the divider check from the configured resistors (pin voltage at full scale below 3.3 V, or the cell stops). Then readings at several known loads against a reference meter and a least-squares line; gain, offset and worst error go into the configuration with the date.
 
 ## 15. Run sequence

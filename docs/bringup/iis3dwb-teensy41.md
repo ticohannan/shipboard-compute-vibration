@@ -8,7 +8,6 @@ Sources for the numbers below:
 - **[KIT]**: ST STEVAL-MKI208V1K data brief DB4012 Rev 4, copy in `datasheets/iis3dwb/` (retrieved 2026-12-21)
 - **[PJRC]**: PJRC Teensy 4.1 page and pinout card, copies in `datasheets/teensy41/` (retrieved 2026-12-18)
 - **[TD]**: PJRC Teensyduino download page, https://www.pjrc.com/teensy/td_download.html (retrieved 2026-12-18)
-- **[DS]**: DSSERVO DS3235 / DS3235-180 / DS3235-270 datasheet, copy in `datasheets/ds3235/` (retrieved 2026-12-21)
 
 Numbers not from these are marked *assumed* or *calculated*.
 
@@ -77,40 +76,14 @@ Command-line build (optional): `arduino-cli compile --fqbn teensy:avr:teensy41 f
 | 0xFF | CS stuck high, or MISO floating high |
 | Other values | SCK or MOSI swapped, or a loose jumper; try `SPI_CLOCK_HZ = 1000000` |
 
-## 4. Servo arm: hardware plan
+## 4. Servo arm
 
-### Servo: DS3235 series
+The arm that swings the sensor is a tool of its own, [open-servo-shaker](https://github.com/ticohannan/open-servo-shaker): servo, wiring, firmware, printed parts and limits are there. How this rig's recordings are checked against it: [servo-swing-arm.md](servo-swing-arm.md).
 
-The datasheet covers DS3235, DS3235-180 and DS3235-270 [DS]; no separate "DS3235MG" sheet was found, so confirm that the label matches one of these. Values [DS]:
+For this sensor:
 
-| Item | Value |
-| --- | --- |
-| Operating voltage | 5 to 7.4 V |
-| Stall current | 1.9 A at 5 V, 2.1 A at 6 V, 2.3 A at 7.4 V |
-| No-load speed | 0.13 s/60° at 5 V |
-| Stall torque | 29 kg·cm at 5 V |
-| Pulse width | 500 to 2500 µs, neutral 1500 µs |
-| Travel | 180° or 270° over 500 to 2500 µs (by model) |
-| Dead band | 2 µs |
-| Pulse rate | 50 to 330 Hz |
-| Idle current | 5 mA |
-
-### Wiring
-
-| Servo wire | Connects to | Notes |
-| --- | --- | --- |
-| Power (red) | 5 V supply + through an inline fuse | 5 V is inside the 5 to 7.4 V range [DS]. Fuse about 5 A (*assumed*: above the 1.9 A stall current, well below the supply's 20 A) |
-| Ground (brown or black) | 5 V supply − **and** Teensy GND | A common ground is required for the signal |
-| Signal (orange, yellow or white) | Teensy pin 9 through a 74AHCT125 buffer powered from 5 V | The DS3235 sheet gives no signal-level spec [DS]. Teensy outputs 3.3 V [PJRC], which some servos treat as the minimum high level, so a 5 V buffer (through-hole DIP-14 part, e.g. SN74AHCT125N) avoids marginal operation. Try it direct first if no buffer is on hand |
-
-Add a 1000 µF, 10 V or higher electrolytic capacitor across the servo power and ground at the breadboard (*assumed* value) to absorb current spikes. The Teensy stays on USB power. The 20 A supply can deliver far more than the breadboard and jumpers can carry, so the fuse protects the wiring.
-
-### Arm
-
-- Arm length to the sensor centre L = 0.10 m (*assumed*; measure the real one, because amplitude scales with it).
-- Stiff, light arm (aluminium bar or 3D-printed beam) on a metal servo horn, sensor board bonded flat at the end (cyanoacrylate on Kapton tape).
-- The STEVAL kit cable stays connected to the adapter on the breadboard; the data brief does not state the cable length [KIT]. Tie the cable to the arm near the axis so it bends in one place and does not pull on the sensor.
-- Clamp the servo to a heavy base or the bench so the base does not rock.
+- The kit's cable stays connected to the adapter on the breadboard; the data brief does not state the cable length [KIT]. Tie the cable to the arm near the axis so it bends in one place and does not pull on the sensor.
+- Measure the arm length L from the servo axis to the sensor chip, not to the board edge: every amplitude below scales with it. The numbers below take L = 0.10 m (*assumed*).
 
 ## 5. Calibration and performance tests
 
@@ -127,12 +100,12 @@ Run in this order. Each builds on the previous one.
    | 0.5 | 52.7 | 27.6 | 94 |
    | 1.0 | 210.8 | 110.4 | 188 |
 
-   All *calculated*: tangential = L·θ₀·(2πf)², centripetal = L·(θ₀·2πf)². The fastest case, 188 °/s, is well under the servo's no-load 460 °/s (*calculated* from 0.13 s/60° [DS]).
+   All *calculated*: tangential = L·θ₀·(2πf)², centripetal = L·(θ₀·2πf)². The fastest case, 188 °/s, is well under the servo's no-load speed (open-servo-shaker, `docs/guide.md`, section 2).
 4. **Vertical swing (servo axis horizontal).** The arm tilts through gravity, so the sensor sees up to sin(30°) = 0.5 g of gravity change (*calculated*), much larger than the arm's own acceleration below 0.5 Hz. This checks tilt response, which matters for roll and pitch.
 
 ### What limits the servo test
 
-- **Step motion at low frequency.** The servo moves in steps no finer than its 2 µs dead band, about 0.18° on a 180° model (*calculated* from [DS]). At 0.1 Hz the arm creeps through these steps, and each step adds a small acceleration spike. Use the 1 s block average, and judge 0.1 to 0.2 Hz mainly with the vertical (gravity) test.
+- **Step motion at low frequency.** The servo moves in steps no finer than its dead band, about 0.18° on a 180° model (open-servo-shaker, `docs/guide.md`, section 2). At 0.1 Hz the arm creeps through these steps, and each step adds a small acceleration spike. Use the 1 s block average, and judge 0.1 to 0.2 Hz mainly with the vertical (gravity) test.
 - **Tracking error.** The servo's internal controller lags and may overshoot the command, so the commanded angle is not the true angle. Log the commanded pulse width with the data, and later add the LSM6DSV16X gyro on the arm as an independent angle reference.
 - **Servo vibration.** The motor's own PWM and gear noise appear at high frequencies. This is useful as a second test signal but should be filtered out for the low-frequency checks.
 - **Sensor radius.** Amplitude scales with L, so measure the distance from the servo axis to the sensor chip, not to the board edge.
@@ -140,6 +113,6 @@ Run in this order. Each builds on the previous one.
 ### Next firmware steps
 
 1. Raw logging: read every 26.7 kHz sample (FIFO plus data-ready interrupt) and stream binary over USB or write to the SD card.
-2. Servo drive: `firmware/teensy/servo_swing` commands θ(t) = θ₀ sin(2πft) on pin 9, 50 times a second, and prints the commanded angle and pulse width over USB. It does not yet log them in the same file as the acceleration; the sensor's own gyroscope or a camera gives what the arm really did ([servo-swing-arm.md](servo-swing-arm.md)).
+2. Servo drive: done outside this repository, in open-servo-shaker. The commanded angle is not in the same file as the acceleration; the sensor's own gyroscope or a camera gives what the arm really did ([servo-swing-arm.md](servo-swing-arm.md)).
 
 Prepared with assistance from AI.

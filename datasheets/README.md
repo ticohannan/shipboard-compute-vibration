@@ -12,7 +12,6 @@ Each subfolder covers one part. Its `MANIFEST.md` lists every file with publishe
 | [lsm6dsv16x/](lsm6dsv16x/) | ST LSM6DSV16X IMU and the SparkFun Micro 6DoF breakout (SEN-21336) |
 | [ics43434/](ics43434/) | TDK ICS-43434 I2S MEMS microphone and the Adafruit breakout (product 6049) |
 | [xy-485/](xy-485/) | XY-485 TTL-to-RS485 module (seller page and photos; no maker datasheet) |
-| [ds3235/](ds3235/) | DSSERVO DS3235 servo (bench test arm) |
 | [pa1616s/](pa1616s/) | Adafruit Ultimate GPS breakout (product 746) with the CDTop CD-PA1616S module, and the Adafruit external active antenna (product 960) |
 | [adxl375/](adxl375/) | Analog Devices ADXL375 ±200 g accelerometer and the Adafruit breakout (product 5374) |
 | [ds18b20/](ds18b20/) | Maxim DS18B20 temperature sensor and the SparkFun waterproof probe (SEN-11050) |
