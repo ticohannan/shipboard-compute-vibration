@@ -7,7 +7,7 @@
 //
 // Open Serial Monitor at 115200. It repeats every 3 s. Read the VERDICT line.
 //
-// Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+// Copyright (c) 2026, McKay Roach. BSD 3-Clause License, see LICENSE.
 
 const int BCLK = 21, WS = 20, DOUT = 8;
 const int FRAMES = 2000;          // frames sampled in test B (64 bits each)

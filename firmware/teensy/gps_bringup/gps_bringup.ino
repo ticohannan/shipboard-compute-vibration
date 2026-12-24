@@ -18,7 +18,7 @@
 //   jitter   -> spread of pps_us over the last 10 pulses
 // Pass: fix >= 1 with 4+ satellites, pps arrives every second, ppm steady within a few ppm.
 //
-// Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+// Copyright (c) 2026, McKay Roach. BSD 3-Clause License, see LICENSE.
 
 volatile uint32_t ppsCycles = 0;
 volatile uint32_t ppsCount = 0;

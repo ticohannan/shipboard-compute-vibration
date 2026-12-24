@@ -20,7 +20,7 @@
 //
 // Serial output (10 Hz): one line per IMU.
 //
-// Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+// Copyright (c) 2026, McKay Roach. BSD 3-Clause License, see LICENSE.
 
 #include <Wire.h>
 

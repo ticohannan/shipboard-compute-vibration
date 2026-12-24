@@ -5,7 +5,7 @@
 // 2. Then echoes whatever the GPS sends, raw, at the baud rate that worked (or 9600).
 // Pass: one baud rate shows many bytes and '$' characters, then lines like $GPRMC,... scroll by.
 //
-// Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+// Copyright (c) 2026, McKay Roach. BSD 3-Clause License, see LICENSE.
 
 const uint32_t BAUDS[4] = {9600, 38400, 57600, 115200};
 

@@ -25,7 +25,7 @@
 // Stay under FS_AMPS (10 A = 1200 W at 120 V): above it the output clips.
 // A PC drawing 810 W DC at 90 % supply efficiency takes about 7.5 A at 120 V, so a 5 A unit clips on it.
 //
-// Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+// Copyright (c) 2026, McKay Roach. BSD 3-Clause License, see LICENSE.
 
 const int   PIN = A0;               // Teensy pin 14
 const float R_TOP = 10000.0f;       // ohms, measured

@@ -29,4 +29,4 @@ This repository is public: a pushed branch or an open pull request is visible to
 - Everyone else: work on a branch named `<github-username>/<topic>`, push it and open a pull request to main. The `checks`, `host` and `firmware` CI jobs must pass; Tico merges.
 - If a push is rejected, pull with rebase, rerun the checks and push again. Never force-push main or rewrite its history.
 - AI-use statement: allowed, exactly "Prepared with assistance from AI." (README and documents) and no vendor or model name.
-- Published text has no AI-workflow or chat-session talk and no responsibility boilerplate; refer to Tico as "Tico". Copyright "Tico Hannan", BSD-3-Clause.
+- Published text has no AI-workflow or chat-session talk and no responsibility boilerplate; refer to Tico as "Tico". BSD-3-Clause; `LICENSE` names Tico Hannan and McKay Roach. A file's copyright line names who wrote it: "Tico Hannan", "McKay Roach", or both on a file both wrote.

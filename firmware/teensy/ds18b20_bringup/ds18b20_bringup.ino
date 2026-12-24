@@ -15,7 +15,7 @@
 //
 // Note: at 12-bit resolution one conversion takes up to 750 ms, so ~1 Hz is the realistic rate.
 //
-// Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+// Copyright (c) 2026, McKay Roach. BSD 3-Clause License, see LICENSE.
 
 #include <OneWire.h>
 

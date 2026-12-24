@@ -25,7 +25,7 @@
 //                   Copy the dump from the Serial Monitor into a .csv file.
 //                   Tap the jig or hold a phone on vibrate against the sensor while capturing.
 //
-// Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+// Copyright (c) 2026, McKay Roach. BSD 3-Clause License, see LICENSE.
 
 #include <SPI.h>
 

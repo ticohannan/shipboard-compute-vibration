@@ -67,7 +67,7 @@ Tico Hannan and McKay Roach. The commit history shows who contributed each part.
 
 ## License
 
-BSD 3-Clause. Copyright (c) 2026, Tico Hannan. See [LICENSE](LICENSE).
+BSD 3-Clause. Copyright (c) 2026, Tico Hannan and McKay Roach. See [LICENSE](LICENSE).
 
 The files in `datasheets/` belong to their publishers and are not covered by this license; see [datasheets/README.md](datasheets/README.md).
 

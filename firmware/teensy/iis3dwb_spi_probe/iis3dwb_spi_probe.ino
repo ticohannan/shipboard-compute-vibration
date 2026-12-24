@@ -6,7 +6,7 @@
 // It reads WHO_AM_I (expect 0x7B) at slow and fast clock speeds and in both SPI modes,
 // and checks whether the MISO line (pin 12) is stuck. Repeats every 3 s.
 //
-// Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+// Copyright (c) 2026, McKay Roach. BSD 3-Clause License, see LICENSE.
 
 #include <SPI.h>
 

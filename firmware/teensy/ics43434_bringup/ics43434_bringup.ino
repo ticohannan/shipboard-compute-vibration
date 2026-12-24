@@ -20,7 +20,7 @@
 // (blade-pass frequency = fan RPM / 60 x number of blades).
 // If one channel is always ~-inf / 0, check that mic's SEL wire. If both are, check DOUT -> pin 8.
 //
-// Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+// Copyright (c) 2026, McKay Roach. BSD 3-Clause License, see LICENSE.
 
 #include <Audio.h>
 
