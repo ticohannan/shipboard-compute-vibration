@@ -67,8 +67,12 @@ def test_pulled_plug_shows_on_both_sides_and_in_the_logs(line):
     tap.connected = True
     assert wait_for(lambda: line.listener.snapshot()["state"] == "ok" and line.service.peers[16]["answering"])
     assert view.poll_once()["ok"] and view.state == "ok"
-    events = [json.loads(x).get("event") for x in (line.folder / "status.jsonl").read_text().splitlines()]
-    assert [e for e in events if e] == ["heartbeat answering", "heartbeat lost", "heartbeat answering"]
+    def events():      # the service sets its flag just before it writes the line: give the line time to land
+        lines = (line.folder / "status.jsonl").read_text().splitlines()
+        return [e for e in (json.loads(x).get("event") for x in lines) if e]
+
+    wait_for(lambda: len(events()) >= 3)
+    assert events() == ["heartbeat answering", "heartbeat lost", "heartbeat answering"]
     changes = [json.loads(x).get("event") for x in (line.folder / "listener.jsonl").read_text().splitlines()]
     assert "ok -> stale" in changes and "stale -> silent" in changes and "silent -> ok" in changes
 
