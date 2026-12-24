@@ -93,42 +93,132 @@ def test_second_master_is_noticed_from_both_ends_and_an_echo_is_not_one(line):
     assert wait_for(lambda: line.service.state()["conflict"] is None, 3.0)   # it clears once the other one stops
 
 
-def test_portal_page_interface_and_terminal(line, capsys):
-    gate = portal.Portal(line.service, "pi", token="s3cret")
+def test_portal_page_interface_and_terminal(line, capsys, tmp_path):
+    pin_file = tmp_path / "portal_pin"
+    pin = portal.ensure_pin(pin_file)
+    assert len(pin) == 6 and pin.isdigit() and portal.ensure_pin(pin_file) == pin        # made once, then kept
+    gate = portal.Portal(line.service, "pi", token_file=pin_file)
     url = f"http://127.0.0.1:{gate.serve('127.0.0.1', 0).server_address[1]}"
+    post = lambda **form: urllib.request.urlopen(urllib.request.Request(
+        url + "/api/role", data=urllib.parse.urlencode(form).encode())).read().decode()
     try:
         page = urllib.request.urlopen(url + "/").read().decode()
         assert "RS485 MASTER" in page and "To switch to slave" in page and "Switch this station to SLAVE" in page
-        assert 'http-equiv="refresh"' in page and "name='token'" in page
-        client = portal.PortalClient(url, "s3cret")
-        assert client.state()["role"] == "master" and client.state()["name"] == "pi"
-        with pytest.raises(IOError, match="403"):
-            portal.PortalClient(url, "nope").set_role("slave")
+        assert "name='token' type='password'" in page and 'fetch("/live"' in page and "http-equiv" not in page
+        live = urllib.request.urlopen(url + "/live").read().decode()
+        assert "RS485 MASTER" in live and "<form" not in live              # the refreshed part leaves the PIN field alone
+        client = portal.PortalClient(url, pin)
+        state = client.state()
+        assert state["role"] == "master" and state["name"] == "pi" and state["pin_needed"] is True
+        assert pin not in json.dumps(state) and pin not in page             # reading never shows the PIN
+        with pytest.raises(IOError, match="403.*wrong PIN"):
+            portal.PortalClient(url, "000000" if pin != "000000" else "111111").set_role("slave")
+        with pytest.raises(IOError, match="403.*needs the PIN"):
+            portal.PortalClient(url).set_role("slave")
         with pytest.raises(IOError, match="400"):
             client.set_role("captain")
-        assert client.set_role("slave")["role"] == "slave"
-        # The page's own button: a form post, answered with a redirect back to the page.
-        form = urllib.parse.urlencode({"role": "master", "token": "s3cret"}).encode()
-        page = urllib.request.urlopen(urllib.request.Request(url + "/api/role", data=form)).read().decode()
-        assert "RS485 MASTER" in page and line.service.role == "master"
-        form = urllib.parse.urlencode({"role": "slave", "token": "wrong"}).encode()
-        page = urllib.request.urlopen(urllib.request.Request(url + "/api/role", data=form)).read().decode()
-        assert "Not switched" in page and line.service.role == "master"
+        state = client.set_role("slave")
+        assert state["role"] == "slave" and state["role_by"] == "notebook at 127.0.0.1"
+        # The page's own buttons: a form post, answered with a redirect back to the page.
+        page = post(role="master", token=pin)
+        assert "RS485 MASTER" in page and "set by page at 127.0.0.1" in page and line.service.role == "master"
+        assert "Not switched: wrong PIN" in post(role="slave", token="nope") and line.service.role == "master"
         assert set(client.time_checks()) == {"pps", "gps", "chrony"}
 
-        assert portal.main(["status", "--url", url]) == 0
+        common = ["--url", url, "--token-file", str(pin_file)]
+        assert portal.main(["status", *common]) == 0
         text = capsys.readouterr().out
-        assert "ROLE: MASTER" in text and "CONFLICT: none" in text and "TO SWITCH TO SLAVE" in text and "1. On this computer" in text
-        assert portal.main(["role", "slave", "--url", url, "--token", "s3cret"]) == 0
-        assert "Role is now SLAVE." in capsys.readouterr().out and line.service.role == "slave"
+        assert "ROLE: MASTER" in text and "set by page at 127.0.0.1" in text and "CONFLICT: none" in text
+        assert "TO SWITCH TO SLAVE" in text and "1. On this computer" in text
+        assert portal.main(["role", "slave", *common]) == 0                 # the terminal reads the PIN file itself
+        assert "Role is now SLAVE." in capsys.readouterr().out and line.service.role_by == "terminal at 127.0.0.1"
         # Going back to master is refused from the terminal while another master is heard.
         laptop = Bus(line.wire.tap(), 16, timeout=0.5, retries=0)
         laptop.ping(1)
-        assert portal.main(["role", "master", "--url", url, "--token", "s3cret"]) == 2
+        assert portal.main(["role", "master", *common]) == 2
         assert "Not switched: another master is still heard" in capsys.readouterr().out and line.service.role == "slave"
         assert portal.main(["status", "--url", "http://127.0.0.1:9"]) == 1
         assert "No answer from the portal" in capsys.readouterr().out
+
+        # The PIN from the terminal; a new one holds at once, the old one no longer.
+        assert portal.main(["pin", *common]) == 0 and pin in capsys.readouterr().out
+        assert portal.main(["pin", "new", *common]) == 0
+        fresh = portal.read_pin(pin_file)
+        assert fresh in capsys.readouterr().out
+        if fresh != pin:
+            with pytest.raises(IOError, match="403"):
+                client.set_role("master")
+        assert portal.PortalClient(url, fresh).state()["pin_needed"]
+        assert portal.main(["pin", "--url", url]) == 1                      # no PIN file known
+        capsys.readouterr()
     finally:
+        gate.stop()
+
+
+def test_wrong_pins_lock_role_changes_for_a_while(line, monkeypatch):
+    gate = portal.Portal(line.service, "pi", token="2468")
+    for _ in range(portal.MAX_WRONG):
+        with pytest.raises(PermissionError, match="wrong PIN"):
+            gate.check_pin("1111")
+    with pytest.raises(PermissionError, match="locked"):
+        gate.check_pin("2468")                                              # even the right one, while locked
+    gate._locked_until = 0.0
+    gate.check_pin("2468")
+    for _ in range(portal.MAX_WRONG + 2):                                   # asking without a PIN is refused but not counted
+        with pytest.raises(PermissionError, match="needs the PIN"):
+            gate.check_pin(None)
+    gate.check_pin("2468")
+    assert portal.Portal(line.service, "pi").check_pin(None) is None        # no PIN set: nothing is asked
+    assert portal.Portal(line.service, "pi").state()["pin_needed"] is False
+
+
+def test_page_terminal_and_interface_at_the_same_time(line, capsys):
+    """Several browsers, a terminal view and a notebook use the portal together; role changes from
+    two of them at once leave one definite role, and every reader keeps getting answers."""
+    import threading
+
+    gate = portal.Portal(line.service, "pi", token="2468")
+    url = f"http://127.0.0.1:{gate.serve('127.0.0.1', 0).server_address[1]}"
+    errors, counts, stop = [], {"page": 0, "live": 0, "state": 0, "time": 0}, threading.Event()
+
+    def reader(path, key):
+        while not stop.is_set():
+            try:
+                body = urllib.request.urlopen(url + path, timeout=5).read()
+                assert body
+                counts[key] += 1
+            except Exception as exc:
+                errors.append(f"{path}: {exc}")
+
+    def switcher(who, roles):
+        client = portal.PortalClient(url, "2468", client=who)
+        for role in roles:
+            try:
+                client.set_role(role)
+            except Exception as exc:
+                errors.append(f"{who}: {exc}")
+
+    readers = [threading.Thread(target=reader, args=a) for a in
+               [("/", "page"), ("/", "page"), ("/live", "live"), ("/live", "live"), ("/api/state", "state"), ("/api/time", "time")]]
+    watch = threading.Thread(target=portal.main, args=(["watch", "--url", url, "--seconds", "1.5"],))
+    switchers = [threading.Thread(target=switcher, args=a) for a in
+                 [("notebook", ["slave", "master"] * 6), ("terminal", ["master", "slave"] * 6)]]
+    try:
+        for t in readers + [watch] + switchers:
+            t.start()
+        for t in switchers + [watch]:
+            t.join(timeout=30)
+        stop.set()
+        for t in readers:
+            t.join(timeout=10)
+        assert errors == []
+        assert min(counts.values()) >= 1 and counts["live"] >= 5
+        state = portal.PortalClient(url).state()
+        assert state["role"] in ("master", "slave") and state["role"] == line.service.role
+        assert state["role_by"].split(" at ")[0] in ("notebook", "terminal")
+        assert capsys.readouterr().out.count("ROLE: ") >= 2                  # the terminal view kept redrawing
+    finally:
+        stop.set()
         gate.stop()
 
 
@@ -202,6 +292,11 @@ def test_switch_is_put_back_when_the_pi_cannot_be_told_or_the_line_is_not_quiet(
     assert "skipped (force)" in steps[1]["detail"] and not steps[2]["ok"] and "address 1" in steps[2]["detail"]
     assert control.role == "slave"
     control.portal.set_role = real
+    # The Pi asks for its PIN: the switch is put back with the reason, and goes through once the PIN is given.
+    control.practice_portal.token = "2468"
+    steps = control.switch("master")
+    assert not steps[1]["ok"] and "wants its PIN" in steps[1]["detail"] and control.role == "slave"
+    control.portal.token = "2468"
     assert all(s["ok"] for s in control.switch("master")) and control.role == "master"
 
 

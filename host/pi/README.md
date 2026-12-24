@@ -24,12 +24,18 @@ From an SSH session (`ssh <user>@<pi address>`, then in the repository's `host/p
 | `python3 rig_pi.py role slave` | Stops time marks, heartbeats and polls at once; the Pi answers as a station |
 | `python3 rig_pi.py role master` | Starts them again. Refused while another master is still heard on the line |
 | `python3 rig_pi.py time` | GPS, PPS and chrony checks |
+| `python3 rig_pi.py pin` | Shows the PIN that a role change needs on the page and in the notebook |
+| `python3 rig_pi.py pin new` | Makes up a new PIN; it holds at once, without a restart |
 | `journalctl -u rig-pi -f` | The service's own messages |
 | `tail -f /var/lib/rig/status.jsonl` | Status polls, heartbeat loss and return, role changes, a second master heard |
 
 The usual way to switch is the button in notebook section 4.2, which does both computers in the right order. By hand the order is: the old master stops first, the new master starts second. Steps, troubleshooting and tests: `docs/bringup/bus-roles.md`.
 
-Settings in `/etc/rig/pi.json`: `portal_port` (5480; `null` turns the page off), `portal_token` (when set, a role change must carry it; put the same word in `PI_TOKEN` in the notebook), `role` (forces the role at every start; leave unset to keep the last one). Allow TCP 5480 from the test LAN only.
+**PIN.** Looking needs nothing; changing the role needs the PIN. The service makes up six digits at its first start and keeps them in `/var/lib/rig/portal_pin`, readable by its own user only. Type it into the page's PIN field, into the box beside the role buttons in the notebook, or set `PI_TOKEN` there. The `rig_pi.py` commands read the file themselves: run them as the user the service runs as, or with `sudo`. Five wrong PINs in a row lock role changes for 30 s. The PIN is sent unencrypted: it guards against accidents and uninvited role changes on the closed LAN, nothing more.
+
+**At the same time.** The page can be open in several browsers while one or more SSH sessions run `watch` and the notebook is connected. All of them show the same state within 2 s, and the role line says who changed it last (`page at <address>`, `terminal`, `notebook`).
+
+Settings in `/etc/rig/pi.json`: `portal_port` (5480; `null` turns the page off), `portal_token` (unset: the PIN file; a string: that word as a fixed PIN; `false`: no PIN), `role` (forces the role at every start; leave unset to keep the last one). Allow TCP 5480 from the test LAN only.
 
 The logic is in `host/rigkit/bridge.py` and `host/rigkit/pinode.py` and is tested in `host/tests/test_pi_service.py` against simulated nodes. It has not yet run on a Pi: the steps below are the plan, with *assumed* pin choices from `host/laptop/configs/bench_example.json`.
 

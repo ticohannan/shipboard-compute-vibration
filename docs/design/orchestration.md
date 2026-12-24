@@ -101,7 +101,7 @@ host/
     configs/bench_example.json
   pi/                       service entry point, systemd unit, setup notes
   testpc/                   agent entry point, setup notes
-  tests/                    unit and integration tests (117 tests)
+  tests/                    unit and integration tests (119 tests)
 firmware/teensy/rig_node/   logger firmware, version 1
     rk_core.h               checksums, SHA-256, COBS frames, JSON reader (no hardware calls)
     rk_node.h, rk_node.cpp  the node: messages, time marks, configuration, captures, run files (no hardware calls)
@@ -302,9 +302,13 @@ A sign counts as present for 10 s after the latest such frame. Nothing switches 
 - Pi, without a screen: a page on the test LAN, `http://<pi address>:5480` (*assumed* port), that reloads every 2 s: role, conflict, the stations it asks, counters of the line, findings in words, the steps to switch and a button. The same as text in an SSH session: `python3 rig_pi.py status`, `watch`, `role master`, `role slave`, `time`. From the terminal, `role master` is refused while another master is still heard.
 - Logs: the Pi's `status.jsonl` (`role ...`, `request from another master heard`), the laptop's session log (`bus role step`, `link state`).
 
-The page has no login. A role change can be made to need a token (`portal_token`); reading never does. Keep it on the closed test LAN.
+**PIN.** Reading the page, the interface and the terminal view needs nothing. A change of role needs a PIN: six digits made up at the service's first start and kept in `portal_pin` in its data folder, readable only by the user the service runs as. The page has a field for it, the notebook a box beside the role buttons (or `PI_TOKEN`), and commands in a terminal on the Pi read the file themselves, so being logged in on the Pi is the permission there. `rig_pi.py pin` shows it and `rig_pi.py pin new` replaces it; the new one holds from the next request, with no restart. `portal_token` in the settings sets a fixed word instead, or `false` for none. Five wrong PINs in a row lock role changes for 30 s (*assumed* values); a request without any PIN is refused but not counted. The PIN is never part of an address or of anything the portal returns.
 
-Tested on a pretend line in one process: the service in both roles, a second master seen from both ends, an echo that is not one, the portal's page, interface and terminal view, the switch in both directions, and a switch that is put back because the Pi cannot be told or the line is not quiet (`host/tests/test_busrole.py`). Not yet run on hardware. Steps, troubleshooting and test plan: [docs/bringup/bus-roles.md](../bringup/bus-roles.md).
+What it is for: keeping a role change from happening by a stray click or by someone on the LAN who was not told the PIN. It travels unencrypted over HTTP, as everything on this page does, so it is not protection against someone who can read the LAN's traffic. The LAN is closed and has no internet; if that changes, this needs TLS or an SSH tunnel instead.
+
+**Several people at once.** The page, any number of terminal views and the notebook can be open together: every request is served on its own thread, and the terminal view and the notebook are clients of the same interface as the page. The page refreshes its upper part every 2 s with a small script and leaves the form alone, so a PIN being typed is not lost. Role changes that arrive together are taken one after the other under the service's bus lock, and the state names who made the latest one (`set by page at <address>`, `terminal`, `notebook`), which is also in `status.jsonl`. The slow time checks (`/api/time`) do not hold up anyone else.
+
+Tested on a pretend line in one process: the service in both roles, a second master seen from both ends, an echo that is not one, the portal's page, interface and terminal view, its PIN, use by several clients at once, the switch in both directions, and a switch that is put back because the Pi cannot be told or the line is not quiet (`host/tests/test_busrole.py`). Not yet run on hardware. Steps, troubleshooting and test plan: [docs/bringup/bus-roles.md](../bringup/bus-roles.md).
 
 **Requests from two threads.** The poll that asks the Pi shares the laptop's bus connection with the notebook cells; `Bus` now lets one exchange through at a time. While a cell holds the bus (a 30 s capture) that poll waits, and its row shows the age of its latest answer.
 
@@ -668,7 +672,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Run and capture file formats | Yes | Whole, truncated and damaged files; files written by the firmware's node code | No |
 | Pi service | Version 1 | 6 tests with simulated nodes, pretend 1-Wire and GPS | No |
 | Heartbeats: listening station, Pi heartbeat, test PC heartbeat, board | Version 1 | 12 tests on a pretend line, a pseudo-terminal pair and a local agent; notebook in practice mode | No |
-| Bus roles: service as master or slave, ordered switch, second-master detection, portal page and terminal view, node time rows | Version 1 | 8 tests on a pretend line and a local portal; notebook in practice mode | No |
+| Bus roles: service as master or slave, ordered switch, second-master detection, portal page and terminal view, node time rows | Version 1 | 10 tests on a pretend line and a local portal, among them the PIN with its lock and simultaneous use by page, terminal and notebook clients; notebook in practice mode | No |
 | Test PC agent, burst load, external workload | Version 1 | 10 tests on Linux with the diagnostics parsers, every failure kind injected | No; GPU kernels never on a GPU |
 | Windows diagnostics | Version 1 | Parsers with recorded text | No |
 | Time setup text (chrony, Windows) | Yes | Not testable here | No |

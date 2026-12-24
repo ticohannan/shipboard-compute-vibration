@@ -294,6 +294,9 @@ class BusControl:
                 self._portal_poll.poll_once()
             return state["role"] == role, f"{self.master} reports role {state['role']}"
         except Exception as exc:
+            if "answered 403" in str(exc):
+                return False, (f"{self.master} wants its PIN ({exc}). Type it in the PIN box, or set PI_TOKEN; "
+                               f"on {self.master}, `python3 rig_pi.py pin` shows it")
             return False, f"{self.master}'s portal does not answer: {type(exc).__name__}: {exc}"
 
     def _open_as_master(self) -> None:
@@ -450,6 +453,8 @@ class BusControl:
         to_master = w.Button(description=f"{self.me.capitalize()} is master (bench)", layout=w.Layout(width="auto"))
         force = w.Checkbox(description=f"force: {self.master} is off or absent", indent=False, layout=w.Layout(width="auto"))
         check = w.Button(description="Diagnose", layout=w.Layout(width="auto"))
+        pin = w.Password(placeholder=f"{self.master} PIN", layout=w.Layout(width="9em"),
+                         value=str(self.portal.token) if self.portal and self.portal.token else "")
         out = w.Output()
 
         def show():
@@ -460,6 +465,8 @@ class BusControl:
 
         def run(target):
             def handler(_):
+                if self.portal is not None and pin.value:
+                    self.portal.token = pin.value
                 with out:
                     out.clear_output(wait=True)
                     print(f"Switching: {self.me} becomes {target} ...")
@@ -482,7 +489,7 @@ class BusControl:
         check.on_click(diagnose)
         show()
         self._widget = status
-        return w.VBox([status, w.HBox([to_slave, to_master, force, check]), out])
+        return w.VBox([status, w.HBox([to_slave, to_master, pin, force, check]), out])
 
 
 def connect(cfg: dict, rig, board: Board, log=None, folder=None, practice: bool = False, bus_url: str | None = None,
@@ -546,6 +553,6 @@ def _practice(cfg, board, log, folder, link_id, me, master) -> BusControl:
                          wire.tap, lambda: heartbeat._DirectDoor(service),
                          PortalClient(f"http://127.0.0.1:{server.server_address[1]}"), board, log, folder, me, master,
                          mine["address"], theirs["address"], link_id, quiet_s=1.3, simulated=True)
-    control.practice_service, control.practice_wire = service, wire
+    control.practice_service, control.practice_wire, control.practice_portal = service, wire, portal
     control.closers += [portal.stop, service.stop] + ([extra.stop] if extra else [])
     return control

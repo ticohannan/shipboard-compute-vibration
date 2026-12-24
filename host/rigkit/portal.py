@@ -10,7 +10,15 @@ The computer that runs ``rigkit.bridge.BusService`` (the Raspberry Pi of the rig
 ``POST /api/role``     ``{"role": "master"}`` or ``{"role": "slave"}``; also accepts the page's form
 ``GET  /api/time``     the node's time self-tests (``pps``, ``gps``, ``chrony``), which take a few seconds
 
-When a token is set, a role change must carry it (header ``X-Rig-Token``, or the form's field).
+Reading needs nothing. A role change needs the PIN when one is set (header ``X-Rig-Token``, or the
+page's field): a shared word or number kept in a file on the service's computer, made up at first
+start when none exists. Five wrong tries in a row lock role changes for 30 s. The PIN travels
+unencrypted, like everything on this page: it keeps a role change from being made by accident or
+by someone who was not told the PIN, on a closed LAN; it is not protection on an open network.
+
+Any number of browsers, terminals and notebooks can use the portal at the same time: every request
+is served on its own thread, and the terminal view is itself a client of the same interface. The
+state names who changed the role last.
 
 ``PortalClient`` is the other side, used by the orchestration notebook and by the terminal view::
 
@@ -18,13 +26,18 @@ When a token is set, a role change must carry it (header ``X-Rig-Token``, or the
     python -m rigkit.portal watch             the same, redrawn every second
     python -m rigkit.portal role slave        switch, then print what to do on the other computer
     python -m rigkit.portal time              GPS, PPS and chrony checks
+    python -m rigkit.portal pin               show the PIN (read from the PIN file on this computer)
+    python -m rigkit.portal pin new           make up a new one; it holds from the next request on
 
 ``--url`` names another computer's portal (default ``http://127.0.0.1:5480``).
 """
 
 from __future__ import annotations
 
+import hmac
 import json
+import os
+import secrets
 import threading
 import time
 import urllib.error
@@ -33,8 +46,34 @@ import urllib.request
 from datetime import datetime, timezone
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 TIME_TESTS = ("pps", "gps", "chrony")
+MAX_WRONG, LOCK_S = 5, 30.0
+
+
+def read_pin(path) -> str | None:
+    try:
+        return Path(path).read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def new_pin(path) -> str:
+    """Write a new six-digit PIN to ``path``, readable by its owner only, and return it."""
+    pin = f"{secrets.randbelow(10**6):06d}"
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(pin + "\n", encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return pin
+
+
+def ensure_pin(path) -> str:
+    return read_pin(path) or new_pin(path)
 
 
 def _clock(utc_ns: int) -> str:
@@ -107,7 +146,7 @@ def render_text(state: dict, name: str = "bus service") -> str:
     now = state["utc_ns"]
     lines = [f"{name}  address {state['address']}  {state['baud']} baud  {_clock(now)} UTC", "",
              f"ROLE: {state['role'].upper()}  since {_clock(state['role_since_utc_ns'])} UTC "
-             f"({_ago((now - state['role_since_utc_ns']) / 1e9)})"]
+             f"({_ago((now - state['role_since_utc_ns']) / 1e9)})" + (f", set by {state['role_by']}" if state.get("role_by") else "")]
     if state["role"] == "master":
         lines.append(f"  starts every exchange: {state['sync_sent']} time marks sent, {state['requests']} requests, "
                      f"{state['no_reply']} unanswered; door clients so far {state['clients']}")
@@ -132,8 +171,9 @@ def render_text(state: dict, name: str = "bus service") -> str:
     return "\n".join(lines)
 
 
-def render_html(state: dict, name: str, token_needed: bool, message: str = "") -> str:
-    role, other = state["role"], "slave" if state["role"] == "master" else "master"
+def render_live(state: dict, name: str) -> str:
+    """The part of the page that changes: fetched again every 2 s by the page's own script."""
+    role = state["role"]
     colour = "#1a7f37" if not state["conflict"] else "#cf222e"
     found = state.get("advice", advice(state))
     rows = "".join(
@@ -145,42 +185,85 @@ def render_html(state: dict, name: str, token_needed: bool, message: str = "") -
                       for a, v in state["masters_heard"].items()) or "none"
     detail = (f"{state['sync_sent']} time marks sent, {state['requests']} requests, {state['no_reply']} unanswered"
               if role == "master" else f"sends nothing of its own; masters heard: {heard}")
-    token = "<input name='token' placeholder='token' size='10'> " if token_needed else ""
+    by = f", set by {escape(state['role_by'])}" if state.get("role_by") else ""
     line = state["line"]
-    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="2">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>{escape(name)}: bus {role}</title>
-<style>body{{font:15px system-ui,sans-serif;max-width:52em;margin:1.2em auto;padding:0 1em;color:#1f2328;background:#fff}}
-@media(prefers-color-scheme:dark){{body{{color:#e6edf3;background:#0d1117}}}}
-.role{{display:inline-block;background:{colour};color:#fff;font-weight:700;font-size:1.5em;padding:.2em .7em;border-radius:6px}}
-table{{border-collapse:collapse}}td,th{{padding:3px 12px;border-bottom:1px solid #8885;text-align:left}}
-.warn{{border-left:5px solid #cf222e;padding:.4em .8em;margin:.5em 0}}button{{font-size:1em;padding:.4em 1em}}
-small{{opacity:.7}}</style></head><body>
-<h2>{escape(name)} <small>address {state['address']}, {state['baud']} baud, {_clock(state['utc_ns'])} UTC</small></h2>
-<p><span class="role">RS485 {role.upper()}</span> since {_clock(state['role_since_utc_ns'])} UTC
-({_ago((state['utc_ns'] - state['role_since_utc_ns']) / 1e9)})<br>{detail}</p>
+    return f"""<h2>{escape(name)} <small>address {state['address']}, {state['baud']} baud, {_clock(state['utc_ns'])} UTC</small></h2>
+<p><span class="role" style="background:{colour}">RS485 {role.upper()}</span> since {_clock(state['role_since_utc_ns'])} UTC
+({_ago((state['utc_ns'] - state['role_since_utc_ns']) / 1e9)}){by}<br>{detail}</p>
 <p><b>Conflict:</b> {escape(state['conflict'] or 'none')}</p>
 {''.join(f'<div class="warn">{escape(text)}</div>' for text in found) or '<p>Nothing needs doing.</p>'}
-{f'<p><b>{escape(message)}</b></p>' if message else ''}
 <h3>Stations this service asks</h3>
 <table><tr><th>address</th><th>heartbeat</th><th>answering</th><th>answered / asked</th><th>latest</th><th>round trip (ms)</th></tr>{rows}</table>
 <p><small>line: damaged frames {line['frame_errors']}, late replies {line['late_replies']}, own echoes {line['echoes']}</small></p>
-<h3>To switch to {other}</h3>
+<h3>To switch to {'slave' if role == 'master' else 'master'}</h3>
 <p>{escape(SIMPLEST)}</p>
-<ol>{''.join('<li>' + escape(step).replace('`', '') + '</li>' for step in switch_steps(role))}</ol>
-<form method="post" action="/api/role">{token}<input type="hidden" name="role" value="{other}">
-<button>Switch this station to {other.upper()}</button></form>
-<p><a href="/api/time">GPS, PPS and chrony checks</a> (takes a few seconds) &middot; <a href="/api/state">state as JSON</a></p>
-</body></html>"""
+<ol>{''.join('<li>' + escape(step).replace('`', '') + '</li>' for step in switch_steps(role))}</ol>"""
+
+
+def render_html(state: dict, name: str, pin_needed: bool, message: str = "") -> str:
+    """The whole page. The form with the PIN field stays put while the part above it is refreshed,
+    so a PIN being typed is not lost; without scripts the page still works and is reloaded by hand."""
+    pin = ("<label>PIN <input name='token' type='password' size='8' autocomplete='off' inputmode='numeric'></label> "
+           if pin_needed else "")
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{escape(name)}: RS485 {state['role']}</title>
+<style>body{{font:15px system-ui,sans-serif;max-width:52em;margin:1.2em auto;padding:0 1em;color:#1f2328;background:#fff}}
+@media(prefers-color-scheme:dark){{body{{color:#e6edf3;background:#0d1117}}}}
+.role{{display:inline-block;color:#fff;font-weight:700;font-size:1.5em;padding:.2em .7em;border-radius:6px}}
+table{{border-collapse:collapse}}td,th{{padding:3px 12px;border-bottom:1px solid #8885;text-align:left}}
+.warn{{border-left:5px solid #cf222e;padding:.4em .8em;margin:.5em 0}}button{{font-size:1em;padding:.4em 1em;margin-right:.5em}}
+small{{opacity:.7}}</style></head><body>
+<div id="live">{render_live(state, name)}</div>
+{f'<p><b>{escape(message)}</b></p>' if message else ''}
+<form method="post" action="/api/role">{pin}
+<button name="role" value="master">Switch this station to MASTER</button>
+<button name="role" value="slave">Switch this station to SLAVE</button></form>
+<p><a href="/api/time">GPS, PPS and chrony checks</a> (takes a few seconds) &middot; <a href="/api/state">state as JSON</a>
+&middot; <span id="age"><a href="/">reload</a></span></p>
+<script>
+setInterval(function () {{
+  fetch("/live", {{cache: "no-store"}}).then(function (r) {{ return r.text(); }}).then(function (t) {{
+    document.getElementById("live").innerHTML = t; document.getElementById("age").textContent = "live";
+  }}).catch(function () {{ document.getElementById("age").textContent = "NO ANSWER FROM THE SERVICE"; }});
+}}, 2000);
+</script></body></html>"""
 
 
 class Portal:
-    def __init__(self, service, name: str = "bus service", token: str | None = None):
-        self.service, self.name, self.token = service, name, token
+    def __init__(self, service, name: str = "bus service", token: str | None = None, token_file=None):
+        """``token`` is a fixed PIN; ``token_file`` a file that holds it and is read at every role change,
+        so a new PIN holds at once. With neither, role changes need no PIN."""
+        self.service, self.name, self.token, self.token_file = service, name, token, token_file
         self.server: ThreadingHTTPServer | None = None
+        self._wrong, self._locked_until = 0, 0.0
+        self._guard = threading.Lock()
+
+    def pin(self) -> str | None:
+        return self.token or (read_pin(self.token_file) if self.token_file else None)
+
+    def check_pin(self, given: str | None) -> None:
+        """Raises PermissionError when the PIN is needed and wrong, or when too many wrong ones came."""
+        pin = self.pin()
+        if pin is None:
+            return
+        with self._guard:
+            wait = self._locked_until - time.monotonic()
+            if wait > 0:
+                raise PermissionError(f"too many wrong PINs: role changes are locked for another {wait:.0f} s")
+            if given is not None and hmac.compare_digest(str(given).encode("utf-8"), pin.encode("utf-8")):
+                self._wrong = 0
+                return
+            if not given:                         # none sent: asked for, but not counted as a wrong try
+                raise PermissionError("this needs the PIN")
+            self._wrong += 1
+            if self._wrong >= MAX_WRONG:
+                self._wrong, self._locked_until = 0, time.monotonic() + LOCK_S
+            raise PermissionError("wrong PIN")
 
     def state(self) -> dict:
         state = self.service.state()
         state["name"] = self.name
+        state["pin_needed"] = self.pin() is not None
         state["advice"] = advice(state)
         return state
 
@@ -220,8 +303,10 @@ class Portal:
                 url = urllib.parse.urlparse(self.path)
                 if url.path == "/":
                     message = urllib.parse.parse_qs(url.query).get("m", [""])[0]
-                    page = render_html(portal.state(), portal.name, bool(portal.token), message)
+                    page = render_html(portal.state(), portal.name, portal.pin() is not None, message)
                     return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+                if url.path == "/live":
+                    return self._send(200, render_live(portal.state(), portal.name).encode("utf-8"), "text/html; charset=utf-8")
                 if url.path == "/api/state":
                     return self._json(200, portal.state())
                 if url.path == "/api/time":
@@ -235,9 +320,11 @@ class Portal:
                 form = "json" not in (self.headers.get("Content-Type") or "")
                 try:
                     args = {k: v[0] for k, v in urllib.parse.parse_qs(raw.decode("utf-8")).items()} if form else json.loads(raw or b"{}")
-                    if portal.token and portal.token not in (self.headers.get("X-Rig-Token"), args.get("token")):
-                        raise PermissionError("wrong or missing token")
-                    portal.service.set_role(args.get("role", ""))
+                    if args.get("role") not in ("master", "slave"):
+                        raise ValueError("role must be 'master' or 'slave'")
+                    portal.check_pin(self.headers.get("X-Rig-Token") or args.get("token"))
+                    who = (self.headers.get("X-Rig-Client") or ("page" if form else "interface"))[:40]
+                    portal.service.set_role(args["role"], by=f"{who} at {self.client_address[0]}")
                 except PermissionError as exc:
                     if form:
                         return self._send(303, b"", headers={"Location": "/?m=" + urllib.parse.quote(f"Not switched: {exc}")})
@@ -261,13 +348,13 @@ class Portal:
 class PortalClient:
     """Reads and switches a bus service through its portal."""
 
-    def __init__(self, url: str, token: str | None = None, timeout: float = 3.0):
-        self.url, self.token, self.timeout = url.rstrip("/"), token, timeout
+    def __init__(self, url: str, token: str | None = None, timeout: float = 3.0, client: str = "notebook"):
+        self.url, self.token, self.timeout, self.client = url.rstrip("/"), token, timeout, client
 
     def _call(self, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "X-Rig-Client": self.client}
         if self.token:
-            headers["X-Rig-Token"] = self.token
+            headers["X-Rig-Token"] = str(self.token)
         data = json.dumps(body).encode("utf-8") if body is not None else None
         request = urllib.request.Request(self.url + path, data=data, headers=headers)
         try:
@@ -290,16 +377,33 @@ def main(argv=None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(prog="python -m rigkit.portal", description="Terminal view of a bus service's portal.")
-    parser.add_argument("command", choices=["status", "watch", "role", "time"])
-    parser.add_argument("role", nargs="?", choices=["master", "slave"])
+    parser.add_argument("command", choices=["status", "watch", "role", "time", "pin"])
+    parser.add_argument("role", nargs="?", choices=["master", "slave", "new"])
     parser.add_argument("--url", default="http://127.0.0.1:5480")
-    parser.add_argument("--token")
+    parser.add_argument("--token", help="the PIN; default: read from --token-file")
+    parser.add_argument("--token-file", help="the service's PIN file on this computer")
     parser.add_argument("--seconds", type=float, default=0, help="watch: stop after this long; 0 runs until Ctrl-C")
     args = parser.parse_args(argv)
-    client = PortalClient(args.url, args.token)
+    if args.command == "pin":
+        if not args.token_file:
+            print("No PIN file is known here: the PIN is the portal_token in the service's settings, or none is set.")
+            return 1
+        try:
+            pin = new_pin(args.token_file) if args.role == "new" else read_pin(args.token_file)
+        except OSError as exc:
+            print(f"Cannot write {args.token_file}: {exc}")
+            return 1
+        if pin is None:
+            print(f"Cannot read {args.token_file}: run this as the user the service runs as, or with sudo.")
+            return 1
+        print(f"PIN for role changes{' (new)' if args.role == 'new' else ''}: {pin}\n"
+              "Needed on the web page and as PI_TOKEN in the notebook. Commands in this terminal read it themselves.")
+        return 0
+    token = args.token or (read_pin(args.token_file) if args.token_file else None)
+    client = PortalClient(args.url, token, client="terminal")
     try:
         if args.command == "role":
-            if not args.role:
+            if args.role not in ("master", "slave"):
                 parser.error("role needs 'master' or 'slave'")
             before = client.state()
             if before["role"] != args.role and args.role == "master" and any(v["age_s"] <= 10 for v in before["masters_heard"].values()):

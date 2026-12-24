@@ -67,6 +67,7 @@ class BusService:
             node.extra_tests["bus_state"] = lambda args: self.state()
         self.role = "master"
         self.role_since_utc_ns = clock()
+        self.role_by: str | None = None          # who asked for the latest change of role
         self.role_file: Path | None = None       # when set, the role is kept here across restarts
         self.conflict_window_s = 10.0            # a foreign request counts as a present conflict this long
         self.foreign: dict[int, dict] = {}       # as master: requests heard from other stations (a second master)
@@ -102,7 +103,7 @@ class BusService:
         self._server.close()
 
     # ---- role ------------------------------------------------------------------------------
-    def set_role(self, role: str) -> dict:
+    def set_role(self, role: str, by: str | None = None) -> dict:
         """Become ``master`` or ``slave``. Waits for an exchange in progress to end, so the line is
         quiet when this returns with ``slave``."""
         if role not in ("master", "slave"):
@@ -110,7 +111,7 @@ class BusService:
         with self._bus_lock:
             changed = role != self.role
             if changed:
-                self.role, self.role_since_utc_ns = role, self.clock()
+                self.role, self.role_since_utc_ns, self.role_by = role, self.clock(), by
                 self.foreign, self.masters_heard = {}, {}
                 self._sniffer = FrameReader()
                 try:
@@ -118,7 +119,7 @@ class BusService:
                 except OSError:
                     pass
         if changed:
-            self._log({"utc_ns": self.clock(), "address": self.address, "event": f"role {role}"})
+            self._log({"utc_ns": self.clock(), "address": self.address, "event": f"role {role}", "by": by})
             if self.role_file:
                 try:
                     self.role_file.parent.mkdir(parents=True, exist_ok=True)
@@ -192,7 +193,8 @@ class BusService:
             live = [a for a, v in masters.items() if v["age_s"] <= self.conflict_window_s]
             if len(live) > 1:
                 conflict = f"more than one master heard: addresses {', '.join(live)}"
-        return {"utc_ns": now, "role": self.role, "role_since_utc_ns": self.role_since_utc_ns, "address": self.address,
+        return {"utc_ns": now, "role": self.role, "role_since_utc_ns": self.role_since_utc_ns, "role_by": self.role_by,
+                "address": self.address,
                 "baud": self.baud, "conflict": conflict, "foreign_requests": foreign, "masters_heard": masters,
                 "line": dict(self.line), "sync_sent": self.stats["sync_sent"], "requests": self.stats["requests"],
                 "no_reply": self.stats["no_reply"], "clients": self.stats["clients"],

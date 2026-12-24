@@ -23,16 +23,28 @@ The other two combinations are faults: both master (frames collide), both slave 
 | --- | --- | --- |
 | Notebook, section 4.1 | Run sections 1 to 4 | Row `bus roles`: `OK`, `CONFLICT`, `NO MASTER`, `UNKNOWN` (Pi does not answer on the LAN) or `SWITCHING`, with both roles in words |
 | Notebook, section 4.2 | Same | Role line, one button per role, *Diagnose*, the steps of the latest switch with their results |
-| Pi page | Browser on the laptop: `http://<pi address>:5480` | Role in large letters (green, or red on a conflict), stations the Pi asks, findings in words, steps to switch, a button. Reloads every 2 s |
+| Pi page | Browser on the laptop: `http://<pi address>:5480` | Role in large letters (green, or red on a conflict), who set it, stations the Pi asks, findings in words, steps to switch, a PIN field and two buttons. The upper part refreshes every 2 s |
 | Pi terminal | `ssh <user>@<pi address>`, then `cd <repository>/host/pi` and `python3 rig_pi.py watch` | The same as text, redrawn every second |
 | Logs | Pi: `/var/lib/rig/status.jsonl`. Laptop: `log.jsonl` in the session folder | Every role change, every step of a switch, a second master heard |
+
+The page, several SSH sessions and the notebook can all be open at once; they show the same state within 2 s.
+
+### 2.1 The PIN
+
+Looking needs nothing. Changing the Pi's role needs its PIN.
+
+1. Get it once, on the Pi: `ssh <user>@<pi address>`, `cd <repository>/host/pi`, `python3 rig_pi.py pin`. If it says the file cannot be read, run it as the user the service runs as, or with `sudo`.
+2. Use it: in the page's PIN field before pressing a button; in the notebook, in the PIN box beside the role buttons of section 4.2, or as `PI_TOKEN` in the cell of section 4.1. Commands typed in a terminal on the Pi need nothing: they read the PIN file themselves.
+3. Change it when it has been shared too widely: `python3 rig_pi.py pin new`. The new one holds at once; update `PI_TOKEN`.
+
+Five wrong PINs in a row lock role changes for 30 s. The PIN is sent unencrypted; it is there to stop accidental and uninvited role changes on the closed LAN. Keep it out of the repository and out of screenshots: put it in the private trial notes.
 
 ## 3. Switching
 
 ### 3.1 The usual way: one button in the notebook
 
 1. Open the notebook and run sections 1 to 4. The laptop and the Pi must both be on the LAN.
-2. In section 4.2 press **Pi is master (runs)** or **Laptop is master (bench)**.
+2. In section 4.2 type the Pi's PIN in the box (once per notebook start; not needed when `PI_TOKEN` is set), then press **Pi is master (runs)** or **Laptop is master (bench)**.
 3. Read the table that appears. Every step must show `ok = True`. The switch takes about 2 s to the laptop and up to 10 s to the Pi (it waits for the heartbeat in both directions).
 4. Check section 4.1: `bus roles` is `OK` and names the roles wanted; the `time:` rows are `OK` again within 10 s.
 
@@ -44,7 +56,7 @@ Order: the laptop stops first, the Pi starts second.
 
 1. **Laptop.** Stop whatever uses its RS485 port as master: in the notebook, restart the kernel (Kernel > Restart), or close the program. Check in Device Manager or with `python -m serial.tools.list_ports` that the port is free.
 2. **Pi.** Open its page or `python3 rig_pi.py status`. If it reads SLAVE, check the line "masters heard": it must be `none`, or the latest entry must be more than 10 s old.
-3. **Pi.** Press *Switch this station to MASTER*, or run `python3 rig_pi.py role master`. From the terminal this is refused while another master is still heard.
+3. **Pi.** On the page type the PIN and press *Switch this station to MASTER*, or run `python3 rig_pi.py role master`. From the terminal this is refused while another master is still heard.
 4. **Pi.** Check: role MASTER, `Conflict: none`, the Teensy addresses answering (they are asked every 10 s).
 5. **Laptop.** In the notebook set `BUS_URL = "socket://<pi address>:5485"` and run sections 1 to 4. Check in section 4.1 that both `rs485` rows are `OK`.
 
@@ -52,7 +64,7 @@ Order: the laptop stops first, the Pi starts second.
 
 Order: the Pi stops first, the laptop starts second.
 
-1. **Pi.** Press *Switch this station to SLAVE*, or run `python3 rig_pi.py role slave`. Check that the role reads SLAVE. Time marks stop at once.
+1. **Pi.** On the page type the PIN and press *Switch this station to SLAVE*, or run `python3 rig_pi.py role slave`. Check that the role reads SLAVE. Time marks stop at once.
 2. **Laptop.** In the notebook set `BUS_URL = None`, restart the kernel and run sections 1 to 4. The laptop opens its adapter as master and starts sending time marks.
 3. **Laptop.** Check section 4.1: `bus roles` reads `laptop MASTER, pi SLAVE`; every `time:` row is `OK`.
 4. **Pi.** Its page now shows "masters heard: address 16" with a recent time, and no conflict.
@@ -84,6 +96,10 @@ Start with **Diagnose** in notebook section 4.2 and the "what to do" lines on th
 | `bus roles`: `UNKNOWN` | The Pi's page does not answer on the LAN | `ping <pi address>`; `ssh` to the Pi and `systemctl status rig-pi` | LAN cable, firewall for TCP 5480, start the service |
 | Button **Laptop is master** stops at "the line is quiet": "still sending: address 1" | The Pi did not become slave: it could not be told, and force was used; or a second Pi service is running | Pi page role | Switch the Pi to slave on its page, then press the button again |
 | Button **Pi is master** ends with "pi gets answers from laptop" not ok | The Pi does not hear the laptop's adapter: its transmit side, A and B swapped, or the laptop's address missing from `heartbeat_addresses` in `/etc/rig/pi.json` | Pi page, stations table: address 16 | Wiring, adapter, or the setting. The Pi is master and runs can go on; only the serial heartbeat is missing |
+| A switch stops at "pi is told to be ...": "pi wants its PIN" | No PIN given, or a wrong or old one | `python3 rig_pi.py pin` on the Pi | Type it in the PIN box of section 4.2 and press the button again |
+| Page: "Not switched: wrong PIN", or "too many wrong PINs: role changes are locked for another N s" | Wrong PIN; after five in a row the lock | The PIN on the Pi | Wait out the 30 s, then use the right one. The terminal commands on the Pi are not affected by a wrong PIN typed elsewhere once the lock has passed |
+| Nobody knows the PIN | | | On the Pi: `python3 rig_pi.py pin`, or `pin new` |
+| The role changed and nobody here did it | Someone else has the page or a terminal open | The role line: "set by page at <address>" or "terminal"; the same in `status.jsonl` | Agree who switches; change the PIN if it was not meant to be known |
 | `rig_pi.py status` prints "No answer from the portal" | The service is not running, or `portal_port` is off or different | `systemctl status rig-pi`; `journalctl -u rig-pi -n 30` | Start the service; check `/etc/rig/pi.json` |
 | After a role change by hand on the Pi, the notebook's cells fail | The notebook still holds its old connection | `bus roles` row | Press the button for the role wanted; it sets both computers and reconnects the notebook |
 
@@ -99,7 +115,7 @@ Rules that prevent most of these:
 
 ### 5.1 Without hardware
 
-1. `python -m pytest host/tests/test_busrole.py -q`: 8 tests pass.
+1. `python -m pytest host/tests/test_busrole.py -q`: 10 tests pass. They include the PIN with its lock, and page, terminal view and interface clients using the portal at the same time while two of them switch the role.
 2. Notebook with `SIMULATE = True`, sections 1 to 4. In section 4.2 the role line reads `laptop SLAVE, pi MASTER (simulated)`.
 3. Press **Laptop is master (bench)**: five steps, all `True`. The two `rs485` rows leave the board; `bus roles` reads `laptop MASTER, pi SLAVE`.
 4. Press **Pi is master (runs)**: seven steps, all `True`; the `rs485` rows return and turn `OK`.
@@ -128,7 +144,9 @@ Join the adapters as in `heartbeat-links.md`, stage 3.
 5. Conflict on purpose: with the laptop as master, press the button on the Pi's page. Expected: red TWO MASTERS on the page, `CONFLICT` in the notebook, timeouts and damaged frames in Diagnose. Press **Laptop is master (bench)** in the notebook: it tells the Pi to be slave. Expected: both clear within 10 s. Note how many requests failed during the conflict.
 6. Restart the Pi (`sudo reboot`) while it is slave. Expected: it comes back as slave.
 7. Pull the LAN cable at the laptop and press **Pi is master (runs)**. Expected: step 2 fails ("portal does not answer"), the laptop is put back as master after its quiet-line check, `bus roles` reads `pi UNKNOWN`.
-8. Token: set `portal_token` on the Pi and restart the service. The notebook's buttons fail with "403" until `PI_TOKEN` is set; the page's button asks for the word.
+8. PIN: with no PIN in the notebook, press a role button. Expected: the switch stops at step 2 with "pi wants its PIN" and the roles are put back. Type the PIN from `python3 rig_pi.py pin` into the box: the switch goes through. On the page, a wrong PIN gives "Not switched: wrong PIN"; five of them give the 30 s lock; `python3 rig_pi.py role slave` in the SSH session works without typing a PIN.
+9. `python3 rig_pi.py pin new`: the old PIN is refused at once on the page and in the notebook, the new one works, with no restart of the service.
+10. At the same time: the page open in two browser windows on the laptop, `python3 rig_pi.py watch` in two SSH sessions, the notebook connected. Switch from the page: within 2 s both windows and both terminals show the new role with "set by page at <laptop address>", and the notebook's `bus roles` row follows. Switch from one terminal: "set by terminal at 127.0.0.1" everywhere. While typing the PIN on the page, wait several seconds: the typed digits must stay while the part above refreshes. Open `GPS, PPS and chrony checks` in one window: the others keep updating while it works.
 
 ### 5.5 Time through a role change
 
