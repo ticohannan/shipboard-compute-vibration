@@ -4,7 +4,7 @@ Python for the computers around the test rig. Design: [docs/design/orchestration
 
 | Folder | Content |
 | --- | --- |
-| `rigkit/` | Package with no experiment-specific code: configuration, wiring drawings, control-bus protocol and nodes, run files, storage and time calculations, calibration, camera checks, coordinate frames and placement, run-condition log, burst load, Windows diagnostics, sessions |
+| `rigkit/` | Package with no experiment-specific code: configuration, wiring drawings, control-bus protocol and nodes, run files, storage and time calculations, calibration, camera checks, coordinate frames and placement, run-condition log, burst load, Windows diagnostics, sessions, live collector, dashboard page and replay |
 | `rigkit/library/` | Board pin maps and part definitions as JSON |
 | `laptop/orchestration.ipynb` | The notebook for the orchestration laptop |
 | `laptop/configs/` | Experiment configurations; `bench_example.json` is the example wiring from `docs/bringup/` |
@@ -17,6 +17,8 @@ Python for the computers around the test rig. Design: [docs/design/orchestration
 1. While the laptop still has internet, open the WinPython Command Prompt and run `pip install -r host\requirements.txt`. WinPython already carries most of these.
 2. Start Jupyter Notebook from WinPython and open `host/laptop/orchestration.ipynb`.
 3. Run the cells from the top. With `SIMULATE = True` everything runs without hardware against simulated nodes.
+
+Section 12 of the notebook starts the live dashboard, a page served from the laptop at `http://127.0.0.1:8050/` (add `?view=show` for the layout without menus); section 13 replays a recorded session on the same page. Neither needs internet or packages beyond the list above.
 
 The notebook finds `rigkit` by its folder, so nothing needs installing. To use `rigkit` from another project, run `pip install -e host` or copy the `rigkit` folder.
 

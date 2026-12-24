@@ -199,7 +199,8 @@ class Bus:
         self._seq = 0
         self._reader = FrameReader()
         self._lock = threading.RLock()   # one exchange at a time: background monitors share the bus with the cells
-        self.stats = {"requests": 0, "retries": 0, "timeouts": 0, "bytes_out": 0, "bytes_in": 0}
+        self.lock = self._lock           # public name: the live collector holds it for one poll at a time
+        self.stats = {"requests": 0, "retries": 0, "timeouts": 0, "bytes_out": 0, "bytes_in": 0, "busy_s": 0.0}
 
     @property
     def crc_errors(self) -> int:
@@ -212,15 +213,20 @@ class Bus:
             self.transport.write(raw)
             self.stats["bytes_out"] += len(raw)
 
-    def request(self, dst: int, mtype: int, payload: bytes = b"", timeout: float | None = None) -> bytes:
+    def request(self, dst: int, mtype: int, payload: bytes = b"", timeout: float | None = None,
+                retries: int | None = None) -> bytes:
         """Send one request; return the reply payload after the status byte."""
         with self._lock:
-            return self._request(dst, mtype, payload, timeout)
+            t0 = time.monotonic()
+            try:
+                return self._request(dst, mtype, payload, timeout, self.retries if retries is None else retries)
+            finally:
+                self.stats["busy_s"] += time.monotonic() - t0
 
-    def _request(self, dst: int, mtype: int, payload: bytes, timeout: float | None) -> bytes:
+    def _request(self, dst: int, mtype: int, payload: bytes, timeout: float | None, retries: int) -> bytes:
         timeout = self.timeout if timeout is None else timeout
         self.stats["requests"] += 1
-        for attempt in range(self.retries + 1):
+        for attempt in range(retries + 1):
             self._seq = (self._seq + 1) & 0xFF
             raw = Frame(dst, self.address, self._seq, mtype, payload).encode()
             self.transport.write(raw)
@@ -240,13 +246,13 @@ class Bus:
                         return frame.payload[1:]
                 if not data and time.monotonic() >= deadline:
                     break
-            if attempt < self.retries:
+            if attempt < retries:
                 self.stats["retries"] += 1
         self.stats["timeouts"] += 1
-        raise BusError(f"no reply from address {dst} to message 0x{mtype:02X} after {self.retries + 1} tries")
+        raise BusError(f"no reply from address {dst} to message 0x{mtype:02X} after {retries + 1} tries")
 
-    def request_json(self, dst: int, mtype: int, obj=None, timeout: float | None = None):
-        reply = self.request(dst, mtype, json_payload(obj) if obj is not None else b"", timeout)
+    def request_json(self, dst: int, mtype: int, obj=None, timeout: float | None = None, retries: int | None = None):
+        reply = self.request(dst, mtype, json_payload(obj) if obj is not None else b"", timeout, retries)
         return json.loads(reply.decode("utf-8")) if reply else None
 
     # ---- tests of the link itself -------------------------------------------------

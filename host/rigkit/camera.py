@@ -6,6 +6,9 @@ Needs OpenCV 4.7 or later (``opencv-python``), whose ArUco detector reads AprilT
 
 from __future__ import annotations
 
+import threading
+import time
+
 import numpy as np
 
 _FAMILIES = {"tag36h11": "DICT_APRILTAG_36h11", "tag25h9": "DICT_APRILTAG_25h9",
@@ -108,3 +111,120 @@ def track_displacement(frames, family: str = "tag36h11") -> dict:
         arr = np.array(pts, dtype=float)
         out[tag_id] = {"frame": arr[:, 0].astype(int), "dx_px": arr[:, 1] - arr[0, 1], "dy_px": arr[:, 2] - arr[0, 2]}
     return out
+
+
+def practice_frame(t: float, width: int = 640, height: int = 360) -> np.ndarray:
+    """A synthetic frame for practice mode: two tags, one swaying slowly. Marked SIMULATED in the picture."""
+    cv2 = _cv2()
+    img = np.full((height, width), 110, np.uint8)
+    for k, (x, y) in enumerate([(90, 110), (380, 120)]):
+        x += int(18 * np.sin(2 * np.pi * 0.3 * t)) if k else 0
+        img[y:y + 120, x:x + 120] = np.where(make_tag(k, 120) > 127, 215, 35)
+    cv2.putText(img, "SIMULATED", (10, height - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, 255, 2)
+    return img
+
+
+class CameraFeed:
+    """Keeps reading one camera in the background: newest picture as JPEG, tag positions, optional recording.
+
+    ``source`` is a camera index, or a function ``source(seconds since start) -> frame`` (practice mode).
+    With ``record_to`` (a path without extension) every frame goes into ``<path>.avi`` (Motion JPEG) and
+    one line per frame into ``<path>_frames.csv``: frame number and the computer's UTC time in ns when
+    the frame was read. That time includes the camera's and USB's delay (not measured).
+    ``on_tags(t_utc_s, tags)`` is called for every frame in which tags were looked for.
+    """
+
+    def __init__(self, source=0, name: str = "cam_0", width: int | None = None, height: int | None = None,
+                 fps: float = 30.0, tags_every: int = 3, family: str = "tag36h11", record_to=None, on_tags=None,
+                 jpeg_quality: int = 75):
+        self.source, self.name, self.width, self.height, self.fps = source, name, width, height, fps
+        self.tags_every, self.family, self.record_to, self.on_tags = tags_every, family, record_to, on_tags
+        self.jpeg_quality = jpeg_quality
+        self.frames = 0
+        self.error: str | None = None
+        self.tags: list[dict] = []
+        self._jpeg: bytes | None = None
+        self._cond = threading.Condition()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> "CameraFeed":
+        if not (self._thread and self._thread.is_alive()):
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._loop, name=f"rigkit-{self.name}", daemon=True)
+            self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=5)
+
+    def jpeg(self, after: int = -1, timeout: float = 2.0) -> tuple[int, bytes | None]:
+        """(frame number, JPEG bytes) of the newest frame, waiting for one newer than ``after``."""
+        with self._cond:
+            self._cond.wait_for(lambda: self.frames > after or self._stop.is_set(), timeout)
+            return self.frames, self._jpeg
+
+    def _loop(self) -> None:
+        cv2 = _cv2()
+        cap = writer = log = None
+        t0 = time.monotonic()
+        try:
+            if not callable(self.source):
+                cap = cv2.VideoCapture(self.source)
+                if self.width:
+                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+                if self.height:
+                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+                cap.set(cv2.CAP_PROP_FPS, self.fps)
+            while not self._stop.is_set():
+                if cap is None:
+                    frame = self.source(time.monotonic() - t0)
+                    self._stop.wait(1.0 / self.fps)
+                else:
+                    ok, frame = cap.read()
+                    if not ok:
+                        self.error = "camera gave no frame"
+                        self._stop.wait(0.5)
+                        continue
+                utc_ns = time.time_ns()
+                self.error = None
+                if self.record_to:
+                    if writer is None:
+                        h, w = frame.shape[:2]
+                        writer = cv2.VideoWriter(str(self.record_to) + ".avi", cv2.VideoWriter_fourcc(*"MJPG"),
+                                                 self.fps, (w, h), frame.ndim == 3)
+                        log = open(str(self.record_to) + "_frames.csv", "w", encoding="utf-8")
+                        log.write("frame,utc_ns\n")
+                    writer.write(frame)
+                    log.write(f"{self.frames},{utc_ns}\n")
+                if self.tags_every and self.frames % self.tags_every == 0:
+                    self.tags = detect_tags(frame, self.family)
+                    if self.on_tags:
+                        self.on_tags(utc_ns / 1e9, self.tags)
+                shown = frame if frame.ndim == 3 else cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+                if self.tags_every:
+                    shown = shown.copy()
+                    for tag in self.tags:
+                        pts = np.array(tag["corners"], dtype=np.int32).reshape(-1, 1, 2)
+                        cv2.polylines(shown, [pts], True, (237, 140, 51), 2)
+                        cv2.putText(shown, str(tag["id"]), tuple(int(v) for v in tag["centre"]),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (237, 140, 51), 2)
+                ok, buf = cv2.imencode(".jpg", shown, [cv2.IMWRITE_JPEG_QUALITY, self.jpeg_quality])
+                with self._cond:
+                    if ok:
+                        self._jpeg = buf.tobytes()
+                    self.frames += 1
+                    self._cond.notify_all()
+        except Exception as exc:
+            self.error = f"{type(exc).__name__}: {exc}"
+        finally:
+            if cap is not None:
+                cap.release()
+            if writer is not None:
+                writer.release()
+            if log is not None:
+                log.close()
+            with self._cond:
+                self._cond.notify_all()

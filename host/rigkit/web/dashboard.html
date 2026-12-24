@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rig dashboard</title>
+<style>
+:root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c;
+  --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23;
+  --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.4 system-ui, "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 12px 20px; }
+h1 { font-size: 20px; margin: 0; font-weight: 600; }
+h2 { font-size: 13px; margin: 20px 20px 8px; font-weight: 600; color: var(--ink2); text-transform: uppercase; letter-spacing: .06em; }
+.badge { padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); font-size: 12px; font-weight: 600; }
+.badge.sim { border-color: var(--warning); }
+.spacer { flex: 1; }
+.mono { font-variant-numeric: tabular-nums; }
+#controls { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 8px 20px; background: var(--surface);
+  border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+#controls label { color: var(--ink2); font-size: 12px; display: flex; gap: 6px; align-items: center; }
+#livectl, #replayctl { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+#livectl[hidden], #replayctl[hidden] { display: none; }
+select, button { background: var(--page); color: var(--ink); border: 1px solid var(--axis); border-radius: 6px; padding: 4px 8px; font: inherit; }
+button { cursor: pointer; }
+button:hover, select:hover { border-color: var(--ink2); }
+.grid { display: grid; gap: 12px; align-items: start; padding: 0 20px; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
+.grid.nodes { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+.grid.tiles { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+.card h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; display: flex; gap: 8px; align-items: center; }
+.card h3 small { color: var(--ink2); font-weight: 400; }
+.card.off { opacity: .55; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 13px; }
+.kv dt { color: var(--ink2); } .kv dd { margin: 0; text-align: right; }
+.state { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.bar { height: 6px; border-radius: 3px; background: var(--grid); margin: 8px 0 4px; overflow: hidden; }
+.bar > i { display: block; height: 100%; border-radius: 3px; background: var(--s1); }
+.legend { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 12px; color: var(--ink2); margin-bottom: 4px; min-height: 18px; }
+.legend span b { color: var(--ink); font-weight: 500; }
+.legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+canvas { width: 100%; display: block; }
+.sub { font-size: 11px; color: var(--ink2); margin: 6px 0 2px; }
+.big { font-size: 28px; font-weight: 600; line-height: 1.1; }
+.big small { font-size: 13px; font-weight: 400; color: var(--ink2); margin-left: 4px; }
+#tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px;
+  padding: 6px 8px; font-size: 12px; display: none; z-index: 5; white-space: nowrap; }
+#tip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+table { border-collapse: collapse; font-size: 12px; width: 100%; }
+th, td { text-align: right; padding: 3px 8px; border-bottom: 1px solid var(--grid); }
+th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+th { color: var(--ink2); font-weight: 500; }
+details { margin: 12px 20px; } summary { cursor: pointer; color: var(--ink2); }
+#notes { font-size: 12px; color: var(--ink2); padding: 0 20px 30px; }
+img.cam { width: 100%; border-radius: 6px; display: block; background: #000; }
+body.show #controls, body.show .eng, body.show details, body.show #notes { display: none; }
+body.show h1 { font-size: 30px; } body.show { font-size: 16px; }
+body.show .grid { grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); }
+body.show .grid.nodes, body.show .grid.tiles { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Rig</h1>
+  <span class="badge" id="mode">connecting</span>
+  <span class="badge sim" id="sim" hidden>&#9888; SIMULATED DATA</span>
+  <span class="spacer"></span>
+  <span class="mono" id="bus"></span>
+  <span class="mono" id="clock"></span>
+</header>
+<div id="controls">
+  <span id="livectl">
+    <label>Node status <select data-set="status_period_s"></select></label>
+    <label>Sensors <select data-set="stats_period_s"></select></label>
+    <label>Slow sensors <select data-set="slow_period_s"></select></label>
+    <label>Test PC <select data-set="testpc_period_s"></select></label>
+  </span>
+  <span id="replayctl" hidden>
+    <label>Speed <select data-set="replay_speed"></select></label>
+    <button id="restart">Restart</button>
+  </span>
+  <button id="pause">Pause</button>
+  <span class="spacer"></span>
+  <label>Show <select id="metric"><option value="rms">RMS about the mean</option><option value="mean">Mean</option><option value="range">Range (max &minus; min)</option></select></label>
+  <label>Span <select id="span"><option value="60">1 min</option><option value="300" selected>5 min</option><option value="900">15 min</option></select></label>
+  <a id="viewlink" href="?view=show" style="color:var(--ink2)">Presentation view</a>
+</div>
+<h2>Loggers</h2><div class="grid nodes" id="nodes"></div>
+<h2 id="pch" hidden>Computer under test</h2><div class="grid tiles" id="pc"></div>
+<h2 id="camh" hidden>Cameras</h2><div class="grid" id="cams"></div>
+<h2>Sensors</h2><div class="grid" id="sensors"></div>
+<details><summary>Latest values as a table</summary><div class="card"><table id="table"></table></div></details>
+<div id="notes"></div>
+<div id="tip"></div>
+<script>
+"use strict";
+const Q = new URLSearchParams(location.search);
+if (Q.get("view") === "show") { document.body.classList.add("show"); }
+if (Q.get("theme") === "light") document.documentElement.dataset.theme = "light";
+document.getElementById("viewlink").href = "?view=show" + (Q.get("theme") ? "&theme=" + Q.get("theme") : "");
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const SERIES = ["--s1", "--s2", "--s3", "--s4", "--s5", "--s6"];   // fixed order, one per channel
+const $ = id => document.getElementById(id);
+const tip = $("tip");
+let since = 0, meta = {}, settings = {}, controls = false, tNow = 0, tFirst = Infinity, dirty = true;
+const nodes = {}, sensors = {}, charts = [], pc = { rows: [], tiles: {} }, notes = [];
+
+function fmt(v, digits) {
+  if (v === null || v === undefined || Number.isNaN(v)) return "\u2013";
+  if (typeof v !== "number") return String(v);
+  const a = Math.abs(v);
+  if (digits !== undefined) return v.toFixed(digits);
+  if (a === 0) return "0";
+  if (a >= 1e7 || a < 0.001) return v.toExponential(2);
+  if (a >= 1000) return Math.round(v).toLocaleString("en-US");
+  return v.toFixed(a >= 100 ? 1 : a >= 1 ? 3 : 4);
+}
+function bytes(v) { if (v == null) return "\u2013"; const u = ["B","kB","MB","GB","TB"]; let i = 0; while (v >= 1000 && i < 4) { v /= 1000; i++; } return v.toFixed(i ? 1 : 0) + " " + u[i]; }
+function dur(s) { if (s == null) return "\u2013"; s = Math.max(0, s); if (s >= 172800) return Math.floor(s / 86400) + " days"; const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? h + " h " + m + " min" : m ? m + " min " + Math.floor(s % 60) + " s" : Math.floor(s) + " s"; }
+function clock(t) { return new Date(t * 1000).toISOString().slice(11, 19) + " UTC"; }
+function ticks(lo, hi, n) {
+  const span = hi - lo || 1, step0 = Math.pow(10, Math.floor(Math.log10(span / n)));
+  const step = [1, 2, 5, 10].map(m => m * step0).find(s => span / s <= n) || step0 * 10;
+  const out = []; for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9 * span; v += step) out.push(v); out.step = step; return out;
+}
+
+/* One line chart on a canvas. series: [{name, color, x:[], y:[]}]. Options: xlog, xfmt, unit, height, x0/x1 functions. */
+class Chart {
+  constructor(parent, opt) {
+    this.opt = Object.assign({ height: 120 }, opt); this.series = [];
+    this.legend = document.createElement("div"); this.legend.className = "legend"; parent.appendChild(this.legend);
+    this.cv = document.createElement("canvas"); parent.appendChild(this.cv);
+    this.cv.addEventListener("mousemove", e => { this.hover = e; this.draw(); });
+    this.cv.addEventListener("mouseleave", () => { this.hover = null; tip.style.display = "none"; this.draw(); });
+    charts.push(this);
+  }
+  px(x) { const o = this.opt, r = this.r; const f = o.xlog ? (Math.log(x) - Math.log(r.x0)) / (Math.log(r.x1) - Math.log(r.x0)) : (x - r.x0) / (r.x1 - r.x0); return r.l + f * r.w; }
+  draw() {
+    const o = this.opt, cv = this.cv, dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = o.height;
+    if (!W) return;
+    if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px"; }
+    const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    const x0 = o.x0 ? o.x0() : Math.min(...this.series.map(s => s.x.length ? s.x[0] : Infinity));
+    const x1 = o.x1 ? o.x1() : Math.max(...this.series.map(s => s.x.length ? s.x[s.x.length - 1] : -Infinity));
+    let lo = Infinity, hi = -Infinity;
+    for (const s of this.series) for (let i = 0; i < s.x.length; i++) { const v = s.y[i]; if (v == null || s.x[i] < x0 || s.x[i] > x1) continue; if (v < lo) lo = v; if (v > hi) hi = v; }
+    this.legend.innerHTML = this.series.length > 1 || o.alwaysLegend ? this.series.map(s => `<span><i style="background:${s.color}"></i>${s.name} <b class="mono">${o.noValues ? "" : fmt(s.y[s.y.length - 1])}</b></span>`).join("") : "";
+    g.font = "11px system-ui, sans-serif"; g.textBaseline = "middle";
+    if (!isFinite(lo) || !(x1 > x0)) { g.fillStyle = css("--ink2"); g.fillText("no data yet", 8, H / 2); return; }
+    if (o.zero) lo = Math.min(lo, 0);
+    if (hi === lo) { const d = Math.abs(hi) * 0.05 || 1; hi += d; lo -= d; }
+    const pad = (hi - lo) * 0.08; hi += pad; if (!(o.zero && lo === 0)) lo -= pad;
+    const r = this.r = { l: 52, w: W - 60, t: 6, h: H - 26, x0, x1, lo, hi };
+    const py = v => r.t + r.h - (v - lo) / (hi - lo) * r.h;
+    g.strokeStyle = css("--grid"); g.fillStyle = css("--ink2"); g.lineWidth = 1; g.textAlign = "right";
+    const yt = ticks(lo, hi, 4), dec = Math.min(Math.max(0, -Math.floor(Math.log10(yt.step) + 1e-9)), 8);
+    for (let v of yt) { if (Math.abs(v) < yt.step * 1e-6) v = 0; const y = Math.round(py(v)) + .5; g.beginPath(); g.moveTo(r.l, y); g.lineTo(r.l + r.w, y); g.stroke(); g.fillText(Math.abs(v) >= 1e7 || (v !== 0 && Math.abs(v) < 1e-4) ? v.toExponential(1) : v.toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec }), r.l - 6, y); }
+    g.textAlign = "center"; g.textBaseline = "top";
+    const xt = o.xlog ? [0.1, 1, 10, 100, 1000, 10000].filter(v => v >= x0 && v <= x1) : ticks(x0, x1, 4);
+    for (const v of xt) g.fillText(o.xfmt ? o.xfmt(v, x1) : fmt(v), this.px(v), r.t + r.h + 5);
+    g.strokeStyle = css("--axis"); g.beginPath(); g.moveTo(r.l, r.t + r.h + .5); g.lineTo(r.l + r.w, r.t + r.h + .5); g.stroke();
+    g.save(); g.beginPath(); g.rect(r.l, r.t - 2, r.w, r.h + 4); g.clip(); g.lineWidth = 2; g.lineJoin = "round";
+    for (const s of this.series) {
+      g.strokeStyle = s.color; g.beginPath(); let pen = false;
+      for (let i = 0; i < s.x.length; i++) { const v = s.y[i]; if (v == null || s.x[i] < x0 || (o.xlog && s.x[i] <= 0)) { pen = false; continue; } const X = this.px(s.x[i]), Y = py(v); if (pen) g.lineTo(X, Y); else g.moveTo(X, Y); pen = true; }
+      g.stroke();
+    }
+    g.restore();
+    if (this.hover && this.series.length) {
+      const box = cv.getBoundingClientRect(), mx = this.hover.clientX - box.left;
+      const ref = this.series.reduce((a, b) => b.x.length > a.x.length ? b : a); let best = -1, bd = Infinity;
+      for (let i = 0; i < ref.x.length; i++) { if (ref.x[i] < x0 || (o.xlog && ref.x[i] <= 0)) continue; const d = Math.abs(this.px(ref.x[i]) - mx); if (d < bd) { bd = d; best = i; } }
+      if (best >= 0) {
+        const X = Math.round(this.px(ref.x[best])) + .5; g.strokeStyle = css("--ink2"); g.lineWidth = 1; g.beginPath(); g.moveTo(X, r.t); g.lineTo(X, r.t + r.h); g.stroke();
+        const xv = ref.x[best];
+        tip.innerHTML = `<div style="color:var(--ink2)">${o.tipx ? o.tipx(xv) : fmt(xv)}</div>` + this.series.map(s => { let k = best; if (s !== ref) { k = 0; let d = Infinity; for (let i = 0; i < s.x.length; i++) { const e = Math.abs(s.x[i] - xv); if (e < d) { d = e; k = i; } } } return `<div><i style="background:${s.color}"></i>${s.name}: <b class="mono">${fmt(s.y[k])}</b> ${o.unit || ""}</div>`; }).join("");
+        tip.style.display = "block"; tip.style.left = Math.min(this.hover.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px"; tip.style.top = (this.hover.clientY + 14) + "px";
+      }
+    }
+  }
+}
+const span = () => +$("span").value;
+const SLOW = new Set(["temperature", "gps"]), LABEL = { rms: "RMS", mean: "mean", range: "range" };
+const ago = (v, x1) => { const d = Math.round(x1 - v); return d <= 0 ? "now" : d >= 60 ? "\u2212" + (d / 60).toFixed(d % 60 ? 1 : 0) + " min" : "\u2212" + d + " s"; };
+const trendOpt = extra => Object.assign({ x0: () => Math.max(tNow - span(), Math.min(tFirst, tNow - 30)), x1: () => tNow, xfmt: ago, tipx: clock }, extra);
+
+function post(changes) { fetch("/settings", { method: "POST", body: JSON.stringify(changes) }).then(r => r.json()).then(j => { if (j.settings) { settings = j.settings; syncControls(); } else if (j.error) note(tNow, j.error); }); }
+function note(t, text) { notes.unshift(clock(t || Date.now() / 1000) + "  " + text); notes.length = Math.min(notes.length, 30); $("notes").innerHTML = notes.map(n => "<div>" + n.replace(/</g, "&lt;") + "</div>").join(""); }
+
+function nodeCard(name) {
+  if (nodes[name]) return nodes[name];
+  const el = document.createElement("div"); el.className = "card"; $("nodes").appendChild(el);
+  return nodes[name] = { el, last: null, seen: 0 };
+}
+const STATES = { running: ["good", "\u25CF", "recording"], armed: ["warning", "\u25D0", "armed"], idle: ["ink2", "\u25CB", "idle"], "NO REPLY": ["critical", "\u2716", "no reply"], laptop: ["ink2", "\u25A0", "this computer"] };
+function drawNode(name) {
+  const n = nodes[name], s = n.last; if (!s) return;
+  const st = STATES[s.state] || ["ink2", "\u25CB", s.state || "?"], age = tNow - n.seen;
+  const stale = s.state !== "laptop" && age > 3 * Math.max(settings.status_period_s || 1, 1) + 2;
+  const warn = v => v ? ` style="color:var(--serious);font-weight:600"` : "";
+  let rows = "";
+  if (s.state !== "laptop") rows += `<dt>Samples dropped</dt><dd class="mono"${warn(s.dropped_samples)}>${s.dropped_samples ?? "\u2013"}</dd><dt>Bus frame / card errors</dt><dd class="mono"${warn((s.frame_errors || 0) + (s.io_errors || 0))}>${s.frame_errors ?? "\u2013"} / ${s.io_errors ?? "\u2013"}</dd><dt>Time marks held</dt><dd class="mono"${warn(s.state === "running" && s.time_pairs === 0)}>${s.time_pairs ?? "\u2013"}</dd>`;
+  if (s.run_elapsed_s != null) rows += `<dt>Recording for</dt><dd class="mono">${dur(s.run_elapsed_s)}</dd>`;
+  const free = s.est_free ?? s.storage_free;
+  rows += `<dt>Storage free</dt><dd class="mono">${bytes(free)}</dd>`;
+  if (s.remaining_s != null) rows += `<dt>Room for</dt><dd class="mono"${warn(s.remaining_s < 1800)}>${dur(s.remaining_s)}</dd>`;
+  const total = s.storage_total, used = total && free != null ? 100 * (1 - free / total) : null;
+  n.el.innerHTML = `<h3>${name}<span class="spacer"></span><span class="state" style="color:var(--${st[0]})">${st[1]} <span style="color:var(--ink)">${stale ? "stale: " + dur(age) + " old" : st[2]}</span></span></h3>` + (used != null ? `<div class="bar"><i style="width:${used.toFixed(1)}%"></i></div>` : "") + `<dl class="kv">${rows}</dl>` + (s.error ? `<div class="sub">${s.error}</div>` : "");
+}
+
+function sensorCard(id) {
+  if (sensors[id]) return sensors[id];
+  const info = (meta.devices || {})[id] || { channels: [], node: "" };
+  const el = document.createElement("div"); el.className = "card"; el.dataset.sort = (info.node || "~") + "/" + id;
+  const after = [...$("sensors").children].find(c => c.dataset.sort > el.dataset.sort); $("sensors").insertBefore(el, after || null);
+  el.innerHTML = `<h3>${info.label || id} <small>${info.node || ""}</small><span class="spacer"></span><small class="unit"></small><label class="eng tog" style="font-weight:400;font-size:12px;color:var(--ink2)"><input type="checkbox" checked> polled</label></h3><div class="plots"></div>`;
+  const box = el.querySelector("input");
+  box.addEventListener("change", () => post({ devices: { [id]: box.checked } }));
+  const s = sensors[id] = { el, box, info, t: [], mean: [], rms: [], range: [], trend: null, wave: null, spec: null, last: null };
+  s.trend = new Chart(el.querySelector(".plots"), trendOpt({ alwaysLegend: true }));
+  return s;
+}
+function chanSeries(s, channels) { return channels.slice(0, 6).map((c, i) => ({ name: c, color: css(SERIES[i]), x: [], y: [] })); }
+function onStats(e) {
+  const s = sensorCard(e.key), ch = e.channels || s.info.channels;
+  s.last = e; s.t.push(e.t);
+  s.mean.push(e.mean); s.rms.push(e.rms); s.range.push(e.max.map((v, i) => v == null || e.min[i] == null ? null : v - e.min[i]));
+  const keep = tNow - 900; while (s.t.length && s.t[0] < keep) { s.t.shift(); s.mean.shift(); s.rms.shift(); s.range.shift(); }
+  s.channels = ch;
+}
+function onWave(e) {
+  const s = sensorCard(e.key), plots = s.el.querySelector(".plots");
+  if (!s.wave) { const lab = document.createElement("div"); lab.className = "sub"; lab.textContent = "Waveform, reduced to " + Math.round(e.rate_hz) + " Hz"; plots.appendChild(lab);
+    s.wave = new Chart(plots, { height: 110, x0: () => tNow - 20, x1: () => tNow, xfmt: ago, tipx: clock, unit: e.unit }); s.wave.series = chanSeries(s, e.channels); }
+  e.samples.forEach((col, i) => { const sr = s.wave.series[i]; if (!sr) return; for (let k = 0; k < col.length; k++) { sr.x.push(e.t + k / e.rate_hz); sr.y.push(col[k]); } while (sr.x.length && sr.x[0] < tNow - 25) { sr.x.shift(); sr.y.shift(); } });
+}
+function onSpectrum(e) {
+  const s = sensorCard(e.key), plots = s.el.querySelector(".plots");
+  if (!s.spec) { const lab = document.createElement("div"); lab.className = "sub"; lab.textContent = "Spectrum (RMS amplitude against Hz)"; plots.appendChild(lab);
+    s.spec = new Chart(plots, { height: 110, xlog: true, zero: true, noValues: true, unit: e.unit, xfmt: v => v >= 1000 ? v / 1000 + " k" : String(v), tipx: v => fmt(v) + " Hz" }); s.spec.series = chanSeries(s, e.channels); }
+  e.amp.forEach((col, i) => { const sr = s.spec.series[i]; if (sr) { sr.x = e.freq_hz; sr.y = col; } });
+}
+function drawSensors() {
+  const metric = $("metric").value;
+  for (const id in sensors) {
+    const s = sensors[id]; if (!s.channels) continue;
+    const m = SLOW.has(s.info.kind) || (s.last && s.last.n === 1) ? "mean" : metric;      // one reading per poll: only its value means anything
+    s.trend.opt.unit = s.last ? s.last.unit : ""; s.trend.opt.zero = m !== "mean";
+    s.el.querySelector(".unit").textContent = (s.last && s.last.unit || "") + " \u00B7 " + LABEL[m];
+    s.trend.series = s.channels.slice(0, 6).map((c, i) => ({ name: c, color: css(SERIES[i]), x: s.t, y: s[m].map(v => v[i]) }));
+    const known = !!settings.devices && id in settings.devices, on = !known || settings.devices[id] !== false;
+    s.el.classList.toggle("off", !on); s.box.checked = on; s.box.parentElement.hidden = !known;
+  }
+  const rows = ["<tr><th>Sensor</th><th>Channel</th><th>Unit</th><th>Mean</th><th>RMS</th><th>Min</th><th>Max</th><th>Age</th></tr>"];
+  for (const id of Object.keys(sensors).sort()) { const e = sensors[id].last; if (!e) continue; (e.channels || []).forEach((c, i) => rows.push(`<tr><td>${id}</td><td>${c}</td><td>${e.unit || ""}</td><td class="mono">${fmt(e.mean[i])}</td><td class="mono">${fmt(e.rms[i])}</td><td class="mono">${fmt(e.min[i])}</td><td class="mono">${fmt(e.max[i])}</td><td class="mono">${dur(tNow - e.t)}</td></tr>`)); }
+  $("table").innerHTML = rows.join("");
+}
+
+const PC_TILES = [["gpu", "temperature.gpu", "GPU temperature", "\u00B0C", 1], ["gpu", "power.draw", "GPU power", "W", 1], ["gpu", "utilization.gpu", "GPU load", "%", 0],
+  ["gpu", "memory.used", "GPU memory used", "MB", 0], ["perf", "cpu_percent", "Processor load", "%", 0], ["perf", "memory_available_mb", "Memory available", "MB", 0]];
+function onPc(e) {
+  $("pch").hidden = false;
+  for (const [grp, key, label, unit, digits] of PC_TILES) {
+    const v = e[grp] && e[grp][key]; if (typeof v !== "number") continue;
+    let t = pc.tiles[key];
+    if (!t) { const el = document.createElement("div"); el.className = "card"; $("pc").appendChild(el); el.innerHTML = `<h3>${label}</h3><div class="big mono"></div>`;
+      t = pc.tiles[key] = { el, x: [], y: [], unit, digits, chart: new Chart(el, trendOpt({ height: 80, unit })) }; t.chart.series = [{ name: label, color: css("--s1"), x: t.x, y: t.y }]; }
+    t.x.push(e.t); t.y.push(v); while (t.x.length && t.x[0] < tNow - 900) { t.x.shift(); t.y.shift(); }
+    t.el.querySelector(".big").innerHTML = fmt(v, digits) + `<small>${unit}</small>`;
+  }
+  if (e.burst_counts || e.gpu || e.state) {
+    let t = pc.tiles._jobs; if (!t) { const el = document.createElement("div"); el.className = "card"; $("pc").appendChild(el); t = pc.tiles._jobs = { el }; }
+    const c = e.burst_counts || t.counts || {}; t.counts = c; const bad = Object.keys(c).filter(k => k !== "ok").reduce((a, k) => a + c[k], 0);
+    const link = e.gpu && e.gpu["pcie.link.gen.current"] != null ? `<dt>GPU link</dt><dd class="mono">PCIe ${e.gpu["pcie.link.gen.current"]} x${e.gpu["pcie.link.width.current"] ?? "?"}</dd>` : "";
+    const others = Object.keys(c).filter(k => k !== "ok").map(k => `<dt>${k}</dt><dd class="mono" style="color:var(--serious);font-weight:600">\u26A0 ${c[k]}</dd>`).join("");
+    t.el.innerHTML = `<h3>Load jobs<span class="spacer"></span><span class="state">${e.state === "NO REPLY" ? '<span style="color:var(--critical)">\u2716</span> no reply' : e.burst_running ? '<span style="color:var(--good)">\u25CF</span> running' : "\u25CB not running"}</span></h3><div class="big mono">${c.ok ?? 0}<small>correct</small></div><dl class="kv"><dt>Not correct</dt><dd class="mono">${bad}</dd>${others}${link}${e.disk_free != null ? `<dt>Disk free</dt><dd class="mono">${bytes(e.disk_free)}</dd>` : ""}</dl>`;
+  }
+}
+
+function fillSelect(sel, values, label, current) {
+  if (sel.dataset.filled !== String(values)) { sel.innerHTML = values.map(v => `<option value="${v}">${label(v)}</option>`).join(""); sel.dataset.filled = String(values); }
+  if (current != null && document.activeElement !== sel) { if (![...sel.options].some(o => +o.value === +current)) sel.add(new Option(label(current), current)); sel.value = current; }
+}
+function syncControls() {
+  const replay = meta.mode === "replay";
+  $("controls").style.display = controls && !document.body.classList.contains("show") ? "" : "none";
+  $("livectl").hidden = replay; $("replayctl").hidden = !replay;
+  document.querySelectorAll(".tog").forEach(el => el.style.display = controls && !replay && !el.hidden ? "" : "none");
+  const per = v => v < 1 ? (1 / v) + " per s" : v == 1 ? "every 1 s" : "every " + v + " s";
+  document.querySelectorAll("select[data-set]").forEach(sel => { const k = sel.dataset.set; if (k === "replay_speed") fillSelect(sel, meta.speeds || [1], v => v + "\u00D7", settings[k]); else fillSelect(sel, meta.periods_s || [1], per, settings[k]); });
+  $("pause").textContent = settings.paused ? "Resume" : "Pause";
+}
+document.querySelectorAll("select[data-set]").forEach(sel => sel.addEventListener("change", () => post({ [sel.dataset.set]: +sel.value })));
+$("pause").addEventListener("click", () => post({ paused: !settings.paused }));
+$("restart").addEventListener("click", () => post({ restart: true }));
+$("metric").addEventListener("change", () => { dirty = true; }); $("span").addEventListener("change", () => { dirty = true; });
+
+function reset() { for (const k in sensors) delete sensors[k]; $("sensors").innerHTML = ""; for (const k in nodes) delete nodes[k]; $("nodes").innerHTML = ""; pc.tiles = {}; $("pc").innerHTML = ""; charts.length = 0; }
+function handle(e) {
+  if (e.t > 1e6) { tNow = Math.max(tNow, e.t); tFirst = Math.min(tFirst, e.t); }
+  if (e.kind === "status") { const n = nodeCard(e.key); n.last = e; n.seen = e.t; }
+  else if (e.kind === "stats") onStats(e);
+  else if (e.kind === "wave") onWave(e);
+  else if (e.kind === "spectrum") onSpectrum(e);
+  else if (e.kind === "testpc") onPc(e);
+  else if (e.kind === "bus") $("bus").textContent = "bus " + Math.round(100 * e.share) + " % of " + Math.round(100 * e.limit) + " % allowed" + (e.timeouts ? " \u00B7 " + e.timeouts + " timeouts" : "") + (e.skipped ? " \u00B7 " + e.skipped + " polls skipped" : "");
+  else if (e.kind === "note") note(e.t, e.text || "");
+  else if (e.kind === "replay") { if (e.state === "playing") { reset(); tNow = 0; tFirst = Infinity; } $("mode").textContent = "REPLAY" + (e.state === "finished" ? " \u00B7 finished" : ""); }
+}
+let cams = "";
+async function poll() {
+  try {
+    const j = await (await fetch("/data?since=" + since)).json();
+    meta = j.meta || {}; settings = j.settings || {}; controls = j.controls;
+    $("title").textContent = j.title; document.title = j.title;
+    if (meta.mode !== "replay") { $("mode").textContent = settings.paused ? "LIVE \u00B7 paused" : "LIVE"; tNow = Math.max(tNow, j.now); }
+    else if (settings.paused) $("mode").textContent = "REPLAY \u00B7 paused";
+    $("sim").hidden = !meta.simulated;
+    for (const e of j.events) { handle(e); since = Math.max(since, e.id); }
+    const names = j.cameras.map(c => c.name).join();
+    if (names !== cams) { cams = names; $("camh").hidden = !names; $("cams").innerHTML = j.cameras.map(c => `<div class="card"><h3>${c.name}</h3><img class="cam" src="/cam/${c.name}.mjpg" alt="live picture from ${c.name}"></div>`).join(""); }
+    $("clock").textContent = tNow > 1e6 ? clock(tNow) : "";
+    syncControls(); dirty = true;
+  } catch (err) { $("mode").textContent = "NO CONNECTION to the laptop service"; }
+  setTimeout(poll, 250);
+}
+function frame() { if (dirty) { dirty = false; for (const n in nodes) drawNode(n); drawSensors(); for (const c of charts) c.draw(); } requestAnimationFrame(frame); }
+addEventListener("resize", () => { dirty = true; });
+poll(); frame();
+</script>
+</body>
+</html>

@@ -20,7 +20,7 @@ camera = ["opencv-python>=4.7"]
 packages = ["rigkit"]
 
 [tool.setuptools.package-data]
-rigkit = ["library/boards/*.json", "library/parts/*.json"]
+rigkit = ["library/boards/*.json", "library/parts/*.json", "web/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

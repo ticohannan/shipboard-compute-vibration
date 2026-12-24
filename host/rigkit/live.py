@@ -1,0 +1,406 @@
+# Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
+"""Live monitoring while an experiment runs: a background collector and the store it fills.
+
+The collector polls, each at its own period:
+
+* every node's STATUS (state, dropped samples, error counters, storage),
+* PEEK statistics of every enabled sensor (mean, RMS, minimum, maximum of the latest block),
+* the test PC agent's latest diagnostics row,
+
+and puts each answer into a ``LiveStore`` as one event. The dashboard page (``rigkit.dashboard``)
+and the notebook read the store; ``rigkit.replay`` fills the same store from recorded files.
+
+Rules it keeps:
+
+* It only reads. It never arms, stops, captures or changes a node.
+* Every period and every sensor's on/off switch can be changed while it runs (``Collector.set``);
+  each change is itself an event, so the record shows what was being polled when.
+* Polling never queues up. A poll that is due while the bus is busy is skipped, and when the
+  collector's own share of bus time passes ``bus_share_limit`` it polls node status only.
+* Each exchange takes the bus lock for one request, so notebook cells keep working beside it.
+* A poll is sent once, with a short wait and no retry: a missed answer is simply a gap. A node that
+  does not answer is asked again only every ``DOWN_RETRY_S``, and its sensors wait until it does,
+  so a dead node costs little bus time.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import shutil
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+from .protocol import Msg
+from .transport import BusError, NodeError
+
+PERIODS_S = [0.25, 0.5, 1.0, 2.0, 4.0, 10.0]     # the choices offered in the menus
+SLOW_KINDS = {"temperature", "gps"}              # sensors whose reading itself takes about a second
+SENSOR_KINDS = {"accelerometer", "imu", "microphone", "temperature", "current"}
+
+DEFAULTS = {
+    "status_period_s": 1.0,      # node state and counters
+    "stats_period_s": 1.0,       # sensor statistics, fast sensors
+    "slow_period_s": 10.0,       # sensor statistics, SLOW_KINDS
+    "testpc_period_s": 1.0,      # test PC diagnostics row
+    "bus_share_limit": 0.5,      # above this share of bus time, sensor statistics pause (assumed limit)
+    "paused": False,             # True: nothing is polled
+    "devices": {},               # device id -> polled or not
+}
+
+
+class LiveStore:
+    """Events in arrival order, each with a rising ``id``. Readers ask for everything after an id."""
+
+    def __init__(self, maxlen: int = 40000, log_path=None):
+        self._events: deque = deque(maxlen=maxlen)
+        self._lock = threading.Lock()
+        self._next = 1
+        self.meta: dict = {}
+        self.log_path = Path(log_path) if log_path else None
+
+    def set_meta(self, **meta) -> None:
+        with self._lock:
+            self.meta = {**self.meta, **meta}
+
+    def push(self, kind: str, key: str = "", t: float | None = None, log: bool = True, **data) -> dict:
+        """Add one event. ``t`` is UTC in seconds (now when omitted)."""
+        event = {"id": 0, "t": time.time() if t is None else float(t), "kind": kind, "key": key, **_clean(data)}
+        with self._lock:
+            event["id"] = self._next
+            self._next += 1
+            self._events.append(event)
+            if log and self.log_path:
+                with self.log_path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(event, separators=(",", ":")) + "\n")
+        return event
+
+    def since(self, last_id: int = 0, limit: int = 4000) -> list[dict]:
+        with self._lock:
+            if not self._events or self._events[-1]["id"] <= last_id:
+                return []
+            first = self._events[0]["id"]
+            start = max(last_id + 1 - first, 0)
+            out = [self._events[i] for i in range(start, len(self._events))]
+        return out[-limit:]
+
+    def latest(self, kind: str, key: str = "") -> dict | None:
+        with self._lock:
+            for event in reversed(self._events):
+                if event["kind"] == kind and event["key"] == key:
+                    return event
+        return None
+
+    def clear(self) -> None:
+        with self._lock:
+            self._events.clear()
+
+
+def _clean(obj):
+    """JSON-safe copy: NaN and infinity become None (browsers reject them), numpy numbers become Python's."""
+    if isinstance(obj, dict):
+        return {str(k): _clean(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_clean(v) for v in obj]
+    if isinstance(obj, (str, bool)) or obj is None:
+        return obj
+    if hasattr(obj, "tolist"):
+        return _clean(obj.tolist())
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, int):
+        return obj
+    try:
+        return _clean(float(obj))
+    except (TypeError, ValueError):
+        return str(obj)
+
+
+def read_log(path) -> list[dict]:
+    """Events from a ``live.jsonl`` file; a cut-off last line is ignored."""
+    out = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+    return out
+
+
+def rig_meta(cfg: dict, lib, nodes: list[str] | None = None) -> dict:
+    """What a display needs to know about the rig: nodes, and each sensor's node, kind and channels."""
+    from . import config as cfgmod
+    from .rig import stream_of
+
+    devices = {}
+    for d, dev in cfg["devices"].items():
+        kind = lib.part(dev["part"])["kind"]
+        if kind not in SENSOR_KINDS:
+            continue
+        node = cfgmod.device_node(cfg, d)
+        if nodes is not None and node not in nodes:
+            continue
+        stream = stream_of(cfg, lib, d)
+        devices[d] = {"node": node, "kind": kind, "part": dev["part"], "channels": stream["channels"],
+                      "rate_hz": stream["rate_hz"], "label": dev.get("label") or d}
+    return {"experiment": cfg["experiment"].get("name", ""), "devices": devices,
+            "nodes": sorted({v["node"] for v in devices.values()} | set(nodes or []))}
+
+
+class Collector:
+    """Background polling of a ``Rig`` (and optionally the test PC agent) into a ``LiveStore``.
+
+    ``testpc`` is anything with ``call("live")`` (a ``rigkit.testpc.TestPC``) or a function returning
+    the same dictionary. ``folder`` is the session folder whose disk the laptop row reports.
+    """
+
+    TESTPC_TIMEOUT_S = 2.0
+    POLL_TIMEOUT_S = 1.0     # an idle node samples for a quarter second before it answers PEEK (assumed margin)
+    SLOW_TIMEOUT_S = 3.0     # a 1-Wire temperature reading takes about a second (assumed margin)
+    DOWN_RETRY_S = 5.0
+
+    def __init__(self, rig, store: LiveStore, testpc=None, folder=None, settings: dict | None = None):
+        from .storage import stream_table
+
+        self.rig, self.store, self.testpc, self.folder = rig, store, testpc, folder
+        if hasattr(testpc, "url") and hasattr(testpc, "token"):
+            # Our own client with a short wait: a test PC that has hung must not hold the display up.
+            self.testpc = type(testpc)(testpc.url, testpc.token, timeout=self.TESTPC_TIMEOUT_S)
+        self._pc_thread: threading.Thread | None = None
+        meta = rig_meta(rig.cfg, rig.lib, rig.remote_nodes())
+        self.devices = meta["devices"]
+        self.settings = {**DEFAULTS, "devices": {d: True for d in self.devices}}
+        store.set_meta(**meta, simulated=bool(rig.is_simulated), mode="live", periods_s=PERIODS_S)
+        rates = stream_table(rig.cfg, rig.lib).groupby("node")["bytes_per_s"].sum()
+        self._write_rate = {n: float(r) * 1.05 for n, r in rates.items()}   # 5 % for block headers, as storage_check
+        self._run_start: dict[str, tuple[float, float]] = {}   # node -> (time, free bytes) when it began running
+        self._due: dict[str, float] = {}
+        self._dead: set[str] = set()
+        self._down: dict[str, float] = {}                       # node -> monotonic time of its next status poll
+        self._busy: deque = deque()                             # (monotonic time, seconds on the bus) of our exchanges
+        self._counts = {"polls": 0, "failed": 0, "skipped": 0}
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        if settings:
+            self.set(**settings)
+
+    # ---- settings: changeable at any time --------------------------------------------------------
+    def set(self, **changes) -> dict:
+        """Change periods, the bus limit, ``paused``, or ``devices={id: bool}``. Returns the settings in force."""
+        with self._lock:
+            new = dict(self.settings)
+            for key, value in changes.items():
+                if key == "devices":
+                    unknown = sorted(set(value) - set(self.devices))
+                    if unknown:
+                        raise ValueError(f"unknown devices: {unknown}")
+                    new["devices"] = {**new["devices"], **{d: bool(v) for d, v in value.items()}}
+                elif key.endswith("_period_s") and key in DEFAULTS:
+                    value = float(value)
+                    if not 0.1 <= value <= 3600:
+                        raise ValueError(f"{key} must be between 0.1 and 3600 s")
+                    new[key] = value
+                elif key == "bus_share_limit":
+                    new[key] = min(max(float(value), 0.05), 1.0)
+                elif key == "paused":
+                    new[key] = bool(value)
+                else:
+                    raise ValueError(f"unknown setting '{key}'")
+            self.settings = new
+            self._due.clear()
+        self.store.push("settings", **new)
+        return new
+
+    def enable(self, *devices, on: bool = True) -> dict:
+        """Switch sensors on or off by id, by node name, or by kind (``enable("microphone", on=False)``)."""
+        picked = {d for d, v in self.devices.items() if d in devices or v["node"] in devices or v["kind"] in devices}
+        missing = [x for x in devices if x not in self.devices and not any(
+            x in (v["node"], v["kind"]) for v in self.devices.values())]
+        if missing:
+            raise ValueError(f"no device, node or kind named {missing}")
+        return self.set(devices={d: on for d in picked})
+
+    # ---- thread ----------------------------------------------------------------------------------
+    def start(self) -> "Collector":
+        if self._thread and self._thread.is_alive():
+            return self
+        self._stop.clear()
+        self.store.push("settings", **self.settings)
+        self._thread = threading.Thread(target=self._loop, name="rigkit-live", daemon=True)
+        if self.testpc is not None:      # its own thread, so a slow answer never delays the bus polls
+            self._pc_thread = threading.Thread(target=self._pc_loop, name="rigkit-live-testpc", daemon=True)
+            self._pc_thread.start()
+        self._thread.start()
+        return self
+
+    def _pc_loop(self) -> None:
+        due = time.monotonic()
+        while not self._stop.wait(0.05):
+            with self._lock:
+                period, paused = self.settings["testpc_period_s"], self.settings["paused"]
+            if paused or time.monotonic() < due:
+                continue
+            due = time.monotonic() + period
+            try:
+                self._testpc()
+            except Exception as exc:
+                self.store.push("note", "collector", text=f"test PC: {type(exc).__name__}: {exc}")
+
+    def stop(self) -> None:
+        self._stop.set()
+        for thread in (self._thread, self._pc_thread):
+            if thread:
+                thread.join(timeout=5)
+        self._pc_thread = None
+
+    @property
+    def running(self) -> bool:
+        return bool(self._thread and self._thread.is_alive())
+
+    def _loop(self) -> None:
+        while not self._stop.wait(0.02):
+            try:
+                self.poll_once()
+            except Exception as exc:   # a display must never stop because of one bad answer
+                self.store.push("note", "collector", text=f"{type(exc).__name__}: {exc}")
+                self._stop.wait(1.0)
+
+    # ---- one pass ---------------------------------------------------------------------------------
+    def _is_due(self, name: str, period: float, now: float) -> bool:
+        due = self._due.get(name)
+        if due is None:
+            self._due[name] = now          # first time: at once
+            due = now
+        if now < due:
+            return False
+        nxt = due + period
+        self._due[name] = nxt if nxt > now else now + period    # fell behind: skip, do not catch up
+        return True
+
+    def bus_share(self, window_s: float = 5.0) -> float:
+        now = time.monotonic()
+        while self._busy and self._busy[0][0] < now - window_s:
+            self._busy.popleft()
+        return min(sum(b for _, b in self._busy) / window_s, 1.0)
+
+    def _exchange(self, node: str, mtype: int, obj=None, timeout: float | None = None):
+        bus = self.rig.bus
+        if not bus.lock.acquire(timeout=0.05):    # a notebook cell is using the bus: skip this poll
+            self._counts["skipped"] += 1
+            return None
+        t0 = time.monotonic()
+        try:
+            self._counts["polls"] += 1
+            return bus.request_json(self.rig.addresses[node], mtype, obj, timeout=timeout or self.POLL_TIMEOUT_S,
+                                    retries=0)
+        finally:
+            self._busy.append((time.monotonic(), time.monotonic() - t0))
+            bus.lock.release()
+
+    def poll_once(self, now: float | None = None) -> None:
+        """Do whatever is due. The thread calls this; tests call it directly."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            s = dict(self.settings)
+        if s["paused"]:
+            return
+        if self._is_due("bus", 1.0, now):
+            self._bus_event(s)
+        for node in self.rig.remote_nodes():
+            if self._is_due(f"status:{node}", s["status_period_s"], now) and time.monotonic() >= self._down.get(node, 0):
+                self._status(node)
+        if self.folder and self._is_due("laptop", max(s["status_period_s"], 2.0), now):
+            usage = shutil.disk_usage(self.folder)
+            self.store.push("status", "laptop", state="laptop", storage_free=usage.free, storage_total=usage.total)
+        if self.testpc is not None and self._pc_thread is None and self._is_due("testpc", s["testpc_period_s"], now):
+            self._testpc()
+        over = self.bus_share() > s["bus_share_limit"]
+        for d, on in s["devices"].items():
+            if not on or d in self._dead or self.devices[d]["node"] in self._down:
+                continue
+            period = s["slow_period_s"] if self.devices[d]["kind"] in SLOW_KINDS else s["stats_period_s"]
+            if self._is_due(f"stats:{d}", period, now):
+                if over:
+                    self._counts["skipped"] += 1
+                else:
+                    self._stats(d)
+
+    def _bus_event(self, s: dict) -> None:
+        stats = self.rig.bus.stats
+        self.store.push("bus", share=round(self.bus_share(), 3), limit=s["bus_share_limit"],
+                        requests=stats["requests"], retries=stats["retries"], timeouts=stats["timeouts"],
+                        crc_errors=self.rig.bus.crc_errors, **self._counts)
+
+    def _status(self, node: str) -> None:
+        try:
+            reply = self._exchange(node, Msg.STATUS)
+        except (BusError, NodeError, OSError, ValueError) as exc:
+            self._counts["failed"] += 1
+            self._down[node] = time.monotonic() + self.DOWN_RETRY_S
+            self.store.push("status", node, state="NO REPLY", error=str(exc))
+            return
+        if reply is None:
+            return
+        self._down.pop(node, None)
+        extra = {}
+        free, rate = reply.get("storage_free"), self._write_rate.get(node)
+        if reply.get("state") == "running" and free is not None:
+            start = self._run_start.setdefault(node, (time.time(), float(free)))
+            if rate:
+                # Nodes may report free space only between runs, so count down from the start of the run.
+                est = min(float(free), start[1] - rate * (time.time() - start[0]))
+                extra = {"write_rate": rate, "est_free": max(est, 0.0), "remaining_s": max(est, 0.0) / rate,
+                         "run_elapsed_s": time.time() - start[0]}
+        else:
+            self._run_start.pop(node, None)
+            if rate and free is not None:
+                extra = {"write_rate": rate, "est_free": float(free), "remaining_s": float(free) / rate}
+        self.store.push("status", node, **reply, **extra)
+
+    def _stats(self, device: str) -> None:
+        node = self.devices[device]["node"]
+        try:
+            slow = self.devices[device]["kind"] in SLOW_KINDS
+            reply = self._exchange(node, Msg.PEEK, {"device": device}, self.SLOW_TIMEOUT_S if slow else None)
+        except NodeError as exc:        # the node knows no such stream: stop asking, and say so once
+            self._dead.add(device)
+            self.store.push("note", device, text=f"{device}: no live statistics from {node} ({exc})")
+            return
+        except (BusError, OSError, ValueError):
+            self._counts["failed"] += 1
+            return
+        if reply and reply.get("n"):
+            self.store.push("stats", device, **{k: reply.get(k) for k in ("n", "unit", "channels", "mean", "rms",
+                                                                         "min", "max")})
+
+    def _testpc(self) -> None:
+        try:
+            row = self.testpc() if callable(self.testpc) else self.testpc.call("live")
+        except (OSError, ValueError) as exc:
+            self.store.push("testpc", state="NO REPLY", error=str(exc))
+            return
+        self.store.push("testpc", **row)
+
+
+class SimulatedTestPC:
+    """Practice mode: the real agent's answer plus made-up GPU and processor values, marked simulated."""
+
+    def __init__(self, client=None):
+        self.client, self._t0 = client, time.time()
+
+    def call(self, name: str) -> dict:
+        row = self.client.call("live") if self.client is not None else {}
+        t = time.time() - self._t0
+        load = 0.5 + 0.5 * math.sin(t / 7.0)
+        row.setdefault("gpu", {}).update({"temperature.gpu": round(48 + 24 * load + math.sin(t), 1),
+                                          "utilization.gpu": round(100 * load), "power.draw": round(60 + 240 * load, 1),
+                                          "memory.used": round(2000 + 20000 * load), "memory.total": 48000,
+                                          "pcie.link.gen.current": 4, "pcie.link.width.current": 16})
+        row.setdefault("perf", {}).update({"cpu_percent": round(20 + 60 * abs(math.sin(t / 11.0)), 1),
+                                           "memory_available_mb": round(40000 - 20000 * load)})
+        row["simulated"] = True
+        return row

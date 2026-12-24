@@ -88,14 +88,18 @@ host/
     frames.py               coordinate frames: platform, case, sensor mounts; placement drawing
     conditions.py           operations, run conditions and outside data on the UTC clock
     session.py              one folder per run: frozen configuration and log
-    notebook.py             plots, live view, device picker, environment check
+    notebook.py             plots, live view, device picker, environment check, menus for the live display
     heartbeat.py            listening station on the bus, heartbeat polls, link-status board
+    live.py                 live collector: polls status, sensor statistics and the test PC into an event store
+    replay.py               plays recorded run files and logs into the same store
+    dashboard.py            serves the live page from the laptop; starts and stops a live or replay display
+    web/dashboard.html      the page: one file, no outside resources
   laptop/
     orchestration.ipynb     the notebook
     configs/bench_example.json
   pi/                       service entry point, systemd unit, setup notes
   testpc/                   agent entry point, setup notes
-  tests/                    unit and integration tests (76 tests)
+  tests/                    unit and integration tests (89 tests)
 firmware/teensy/rig_node/   logger firmware, version 1
     rk_core.h               checksums, SHA-256, COBS frames, JSON reader (no hardware calls)
     rk_node.h, rk_node.cpp  the node: messages, time marks, configuration, captures, run files (no hardware calls)
@@ -217,6 +221,7 @@ COBS( dst | src | seq | type | payload 0..1024 bytes | CRC16 low | CRC16 high ) 
 - FILE_INFO gives no CRC-32 for files over 8 MB (summing them on the node would take too long); frames and run-file blocks carry their own checks.
 - The self-test `bus_speed` runs each stream alone for half a second and reports the samples per second that arrive.
 - CAPTURE, SELFTEST and FILE_DELETE are refused with `busy` during a run.
+- PEEK during a run answers from the newest block written for that stream; when idle the node samples the sensor for a quarter of a second first.
 
 ### 7.3 Throughput
 
@@ -485,7 +490,9 @@ Tested on Linux (`host/tests/test_heartbeat.py`); the system time since start-up
 
 Written and tested on synthetic frames: `camera.assess` grades one frame for brightness (mean level), glare (saturated share), darkness, contrast and sharpness, finds the tags, and reports missing tags and tags below a minimum size; `camera.track_displacement` follows tag centres over frames. The detector is OpenCV's ArUco module with the AprilTag 36h11 family (*assumed* family). All limits are *assumed* starting values to tune on the real case.
 
-To decide: camera model and interface, which computer records them, lighting inside the closed case, and how frames get timestamps. A camera at 30 frames/s shows motion only below 15 Hz (*calculated*: half the frame rate), so the cameras complement the accelerometers at low frequency and for large motions (cables, card sag); they do not replace them. Pixel motion becomes millimetres through the printed tag size.
+`camera.CameraFeed` reads one camera continuously in the background for the live display (section 13.1): the newest picture with the tags outlined, the tag positions, and optionally a recording as Motion JPEG with one line per frame giving the laptop's UTC time when the frame was read. That time is later than the exposure by the camera's and USB's delay (not measured). Tested with synthetic frames only.
+
+To decide: camera model and interface, which computer records them, lighting inside the closed case, and whether the read time is a good enough frame timestamp. A camera at 30 frames/s shows motion only below 15 Hz (*calculated*: half the frame rate), so the cameras complement the accelerometers at low frequency and for large motions (cables, card sag); they do not replace them. Pixel motion becomes millimetres through the printed tag size.
 
 ## 13. Notebook
 
@@ -504,9 +511,47 @@ To decide: camera model and interface, which computer records them, lighting ins
 | 9 Cameras | Brightness, glare, sharpness and tag check per camera, with the frame shown | Cameras on the laptop, OpenCV |
 | 10 Test PC | Agent status and Windows time source; heartbeat added to the board; inventory and loggers; burst load with reference pass, live counts, results by window; external workload; Windows events; fetch files | Agent on the test PC |
 | 11 Before a run | Storage check, download plan, configuration sent to every node and confirmed by hash, go / no-go table including every heartbeat | As 4 |
-| 12 Run | Start at an agreed UTC time, link-status board, live view, stop, link changes from the session log; operations and conditions log | As 4 |
-| 13 After a run | List files, fetch a run file, check it, clock fit, quick look with UTC; readings in case axes, slow and fast parts, conditions and steady segments | As 4 |
+| 12 Run | Live dashboard with its menus; start at an agreed UTC time, link-status board, live view, stop, link changes from the session log; operations and conditions log | As 4; the test PC and camera panels need the agent and the cameras |
+| 13 After a run | List files, fetch a run file, check it, clock fit, quick look with UTC; readings in case axes, slow and fast parts, conditions and steady segments; replay on the dashboard | As 4; replay needs only the files |
 | 14 Next run | Change values, see the difference, open the next session | |
+
+### 13.1 Live display and replay
+
+**What it is.** A background collector on the laptop (`live.Collector`) polls the rig and puts every answer into a store as one event; a page served from the laptop (`dashboard.Dashboard`, standard library only, one HTML file with no outside resources) draws the events. The notebook starts both with one call and stays free for other cells. `replay.Replay` fills the same store from recorded files, so the same page shows a finished run.
+
+| Shown | Source | Default period |
+| --- | --- | --- |
+| Per logger: state, dropped samples, frame and card errors, time marks held, free storage and the time it lasts | STATUS | 1 s |
+| Per sensor: mean, RMS, minimum, maximum of the newest block, as moving plots (RMS, mean or range) and as a table | PEEK | 1 s; 10 s for temperature probes |
+| Test PC: GPU temperature, power, load, memory and link; processor load; free memory; load-job counts | Agent call `live`: the newest line of its GPU and counter logs | 1 s |
+| Laptop: free space in the session folder | Operating system | 2 s |
+| Cameras: live picture with tags outlined; tag movement in pixels as a plot | `camera.CameraFeed` | Every third frame for tags |
+| Bus: the collector's share of bus time, timeouts, skipped polls | Bus master counters | 1 s |
+
+**Changing it during a run.** Every period, a pause switch and an on/off switch per sensor can be changed at any time from the page, from the notebook menus (`notebook.live_controls`) or from code (`set(stats_period_s=2)`, `enable("teensy_b", on=False)` by device, node or kind). The menus offer 4 per second to once in 10 s. Each change is written into the event record, so it is known afterwards what was being polled when.
+
+**Rules that protect the recording.**
+
+- The collector only reads: STATUS and PEEK on the bus, one call on the test PC. During a run a node answers PEEK from the block it has just written, without touching the sensor.
+- One exchange at a time holds the bus (`Bus.lock`). A poll that finds the bus in use by a notebook cell is skipped, not queued.
+- A poll is sent once, with a 1 s wait and no retry (3 s for temperature probes, whose reading takes about a second; both *assumed*). A logger that does not answer is asked again every 5 s (*assumed*), and its sensors wait until it answers.
+- When the collector's own share of bus time over the last 5 s passes a limit (50 %, *assumed*), sensor polls are skipped and only status continues.
+- The test PC is polled on its own thread with a 2 s wait (*assumed*), so a test PC that hangs does not delay the bus polls.
+- The page fetches events by number a few times a second; a slow or closed browser has no effect on the collector.
+
+**Bus cost.** With the example configuration, one status pass over three nodes is 373 bytes and one statistics pass over the nine fast sensors is 2,111 bytes, both directions together (*simulated*: reply sizes of the Python node; the firmware's status reply carries more fields). At 115,200 baud with an *assumed* 2 ms turnaround per exchange that is 0.04 s and 0.20 s (*calculated*), so the default periods use about a quarter of the bus and 2 statistics passes per second about 44 %. At 1 Mbaud the same passes take 0.01 s and 0.04 s (*calculated*). To measure on the real cable: these times, and whether polling during a run changes the dropped-sample count.
+
+**Record.** Events go to `live.jsonl` in the session folder, one JSON object per line: `id`, `t` (UTC seconds), `kind` (`status`, `stats`, `testpc`, `bus`, `settings`, `note`), `key` (node or sensor) and the values.
+
+**Access.** The page is served to the laptop only by default. With `host="0.0.0.0"` other computers on the LAN can watch (a second screen, a recording computer); settings can be changed from them only with `remote_control=True`. `?view=show` gives a layout without menus for a second screen or for filming, and `?theme=light` a light page. In practice mode the page carries a "simulated data" mark that cannot be switched off.
+
+**Replay.** From a session folder: run files (`*.rkr`) are read block by block (`runfile.scan_run`), so their size does not matter, and each sensor gets the same statistics as live plus a waveform reduced to 200 Hz by averaging and an amplitude spectrum (RMS per line, Hann window over the newest 8,192 samples, shown in logarithmic bins that keep the largest line). The test PC's GPU and counter logs and the recorded `live.jsonl` supply the rest; a sensor whose run file is not in the folder is shown from the statistics recorded live. Speed (0.25 to 60 times), pause and restart are on the page. The test PC's logs carry its local time: give its offset from UTC (`testpc_utc_offset_s`).
+
+**Not yet run on hardware.** All of this is tested against simulated nodes, the firmware's node code built for a PC, synthetic camera frames and written log files. On the rig, check first: PEEK and STATUS during a real two-hour run with no flagged blocks; the cost of polling the temperature probes through the Pi (each reading blocks the Pi's node for about a second); the page under Windows with WinPython.
+
+**Planned: reduced live signal from the loggers.** Statistics once a second show that a sensor is alive and how strong the vibration is, but not the motion itself. A further message would let a node send, for chosen sensors, samples reduced to a low rate and band levels, computed in the main loop at lower priority than writing. It is to be switchable per sensor and with its rate changeable during a run, through the same settings as above, and off by default. On an *assumed* budget of a quarter of the bus at 115,200 baud (about 2.9 kB/s, *calculated*), three axes of one accelerometer at 100 samples per second in 16 bits are 600 bytes/s (*calculated*), so three accelerometers fit, with nothing to spare for sound. The risk is processor time on the vibration logger (section 11); it has to be shown on the bench that switching it on does not add dropped samples. The page already draws waveform and spectrum events when they arrive (replay sends them), so no display work is needed.
+
+**Planned: faster link.** If the loggers get Ethernet (section 9.2), the same collector can read full-rate blocks from them for live waveforms and spectra, while RS485 stays the control and time-mark path.
 
 ## 14. Calibration methods
 
@@ -552,7 +597,9 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Camera checks | Yes | Synthetic frames | No |
 | Frames, placement drawing, condition log, band split, gravity removal, GPS track | Yes | 10 tests | No real placement or log yet |
 | Analysis (`analysis/`) beyond quick looks | No | | |
-| Camera recording with timestamps | No | | |
+| Live collector, dashboard page, replay | Version 1 | 18 tests: simulated nodes, the firmware's node code during a run, a silent test PC, recorded files | No |
+| Camera feed and recording with read-time stamps | Version 1 | Synthetic frames | No |
+| Reduced live signal from the loggers (section 13.1) | No | | |
 | Faster bulk path for Teensy data | No | | |
 
 Next steps, in order: bench bring-up of `rig_node` on one Teensy with the laptop as bus master; the Pi service on the Pi with GPS; the agent on the test PC with a reference pass and a diagnostics snapshot; a full dry run on the bench.

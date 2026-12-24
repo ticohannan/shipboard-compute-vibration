@@ -192,3 +192,43 @@ def device_checker(rig):
 
     button.on_click(run)
     return w.VBox([w.HBox([pick, secs, button]), out])
+
+
+def live_controls(session):
+    """Menus for a running live display (``rigkit.dashboard.start_live``): poll rates, pause, sensors on or off.
+
+    Every change takes effect at once, during a run as well as before it. The page shows the same menus.
+    """
+    import ipywidgets as w
+
+    from .live import PERIODS_S
+
+    col = session.source
+    label = lambda v: f"{1 / v:g} per s" if v < 1 else f"every {v:g} s"   # noqa: E731
+    style = {"description_width": "110px"}
+    rows = []
+    for key, text in [("status_period_s", "Node status"), ("stats_period_s", "Sensors"),
+                      ("slow_period_s", "Slow sensors"), ("testpc_period_s", "Test PC")]:
+        options = sorted(set(PERIODS_S) | {col.settings[key]})
+        menu = w.Dropdown(options=[(label(v), v) for v in options], value=col.settings[key], description=text,
+                          style=style, layout=w.Layout(width="250px"))
+        menu.observe(lambda change, key=key: col.set(**{key: change["new"]}), names="value")
+        rows.append(menu)
+    pause = w.ToggleButton(value=col.settings["paused"], description="Pause all polling", icon="pause")
+    pause.observe(lambda change: col.set(paused=change["new"]), names="value")
+    boxes = {}
+    by_node: dict[str, list] = {}
+    for d, info in col.devices.items():
+        box = w.Checkbox(value=col.settings["devices"][d], description=d, indent=False, layout=w.Layout(width="150px"))
+        box.observe(lambda change, d=d: col.set(devices={d: change["new"]}), names="value")
+        boxes[d] = box
+        by_node.setdefault(info["node"], []).append(box)
+    groups = []
+    for node, items in by_node.items():
+        on, off = w.Button(description="all on", layout=w.Layout(width="70px")), w.Button(description="all off", layout=w.Layout(width="70px"))
+        on.on_click(lambda _, items=items: [setattr(b, "value", True) for b in items])
+        off.on_click(lambda _, items=items: [setattr(b, "value", False) for b in items])
+        groups.append(w.VBox([w.HBox([w.HTML(f"<b>{node}</b>"), on, off]), w.HBox(items, layout=w.Layout(flex_flow="row wrap"))]))
+    link = w.HTML(f'Page: <a href="{session.url}" target="_blank">{session.url}</a> &nbsp; '
+                  f'presentation layout: <a href="{session.url}?view=show" target="_blank">{session.url}?view=show</a>')
+    return w.VBox([link, w.HBox(rows[:2]), w.HBox(rows[2:]), pause, *groups])

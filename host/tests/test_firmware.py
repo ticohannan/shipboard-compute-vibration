@@ -158,3 +158,27 @@ def test_unsynced_start_is_flagged(rig):
     assert run.header["start_unsynced"] is True and run.problems == []
     amps = run.frame("ct_test_pc")
     assert amps.amps.between(2.9, 3.1).all() and np.isclose(run.streams[run.stream_index("imu_0")]["rate_hz"], 200)   # version 1 polls the IMUs at 200 Hz
+
+
+def test_live_collector_reads_the_firmware_during_a_run(rig):
+    from rigkit import live
+
+    for node in ("teensy_a", "teensy_b"):
+        rig.push_config(node)
+    store = live.LiveStore()
+    col = live.Collector(rig, store)
+    rig.time_sync(count=3, interval_s=0.05)
+    for address in (2, 3):
+        rig.bus.request_json(address, Msg.ARM, {"run_id": "live1", "start_utc_ns": time.time_ns() + 200_000_000})
+    time.sleep(0.8)
+    col.poll_once(now=0.0)
+    for address in (2, 3):
+        rig.bus.request_json(address, Msg.STOP, {"stop_utc_ns": 0})
+    status = {e["key"]: e for e in store.since(0) if e["kind"] == "status"}
+    assert status["teensy_a"]["state"] == "running" and status["teensy_a"]["dropped_samples"] == 0
+    assert status["teensy_a"]["remaining_s"] > 0 and status["pi"]["state"] == "NO REPLY"
+    stats = {e["key"]: e for e in store.since(0) if e["kind"] == "stats"}
+    wanted = {d for d, v in col.devices.items() if v["node"] != "pi"}     # no Pi behind this bus: asked once, then left alone
+    assert set(stats) == wanted                              # every stream answers PEEK while it is being recorded
+    assert col._counts["failed"] == 1 and "pi" in col._down
+    assert all(len(e["rms"]) == len(e["channels"]) and e["n"] > 0 for e in stats.values())

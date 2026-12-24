@@ -222,6 +222,51 @@ def parse_gpu_log(text: str):
     return frame
 
 
+def last_row(path, tail_bytes: int = 8192) -> dict:
+    """Header and newest complete line of a growing CSV log (nvidia-smi or typeperf) as one dictionary.
+
+    Reads only the first line and the file's tail, so it is cheap on a log of any length.
+    Units in square brackets and typeperf's leading ``\\\\COMPUTER`` are dropped from the names.
+    """
+    try:
+        with open(path, "rb") as f:
+            head = f.readline().decode("utf-8", "replace")
+            size = f.seek(0, 2)
+            f.seek(max(size - tail_bytes, 0))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        return {}
+    lines = [ln for ln in tail.split("\n")[:-1] if ln.strip()]     # the piece after the last newline is unfinished
+    if not head.strip() or not lines or lines[-1].strip() == head.strip():
+        return {}
+    names = next(csv.reader([head], skipinitialspace=True))
+    values = next(csv.reader([lines[-1]], skipinitialspace=True))
+    out = {}
+    for name, value in zip(names, values):
+        name = re.sub(r"^\\\\[^\\]+", "", re.sub(r"\s*\[.*\]$", "", name.strip()))
+        if name.startswith("(PDH-CSV"):
+            name = "timestamp"
+        try:
+            out[name] = float(value)
+        except ValueError:
+            out[name] = value.strip()
+    return out
+
+
+PERF_SHORT = {"% Processor Utility": "cpu_percent", "% of Maximum Frequency": "cpu_frequency_percent",
+              "Available MBytes": "memory_available_mb", "Processor Queue Length": "processor_queue",
+              "Avg. Disk sec/Write": "disk_write_s"}
+
+
+def short_perf(row: dict) -> dict:
+    """Short names for the performance counters a live display shows; other counters keep their names."""
+    out = {}
+    for name, value in row.items():
+        short = next((v for k, v in PERF_SHORT.items() if name.endswith(k)), None)
+        out[short or name] = value
+    return out
+
+
 def gpu_link_changes(frame) -> list[dict]:
     """Rows where the PCIe link generation or width differs from the row before: a link that renegotiated."""
     out = []

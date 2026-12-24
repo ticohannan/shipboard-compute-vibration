@@ -36,7 +36,7 @@ from pathlib import Path
 from . import windiag
 from .burst import BurstRunner
 
-CALLS = {"heartbeat", "status", "time_status", "session", "burst_reference", "burst_start", "burst_stop", "external_ensure", "external_stop",
+CALLS = {"heartbeat", "status", "live", "time_status", "session", "burst_reference", "burst_start", "burst_stop", "external_ensure", "external_stop",
          "diag_snapshot", "diag_start", "diag_stop", "diag_events", "files"}
 
 
@@ -221,6 +221,19 @@ class Agent:
                 "burst_counts": dict(self.burst.counts) if self.burst else {},
                 "externals": {n: e.is_running() for n, e in self.externals.items()},
                 "diagnostic_loggers": sum(1 for p in self.loggers if p.poll() is None)}
+
+    def live(self) -> dict:
+        """Newest values for a live display: job counts, the last GPU and counter rows, free disk space."""
+        import shutil
+
+        return {"utc_ns": self.clock(), "run_id": self.run_id,
+                "burst_running": bool(self.burst and self.burst.running),
+                "burst_counts": dict(self.burst.counts) if self.burst else {},
+                "externals": {n: e.is_running() for n, e in self.externals.items()},
+                "diagnostic_loggers": sum(1 for p in self.loggers if p.poll() is None),
+                "gpu": windiag.last_row(self.folder / "gpu_log.csv"),
+                "perf": windiag.short_perf(windiag.last_row(self.folder / "perf_log.csv")),
+                "disk_free": shutil.disk_usage(self.root).free}
 
     def time_status(self, server_ip: str | None = None) -> dict:
         """What the Windows time service follows, and whether that is ``server_ip``."""

@@ -223,3 +223,35 @@ def read_run(source) -> Run:
     if run.end is None:
         run.problems.append("no end block: the file was cut short")
     return run
+
+
+def scan_run(path, payload_types=(SAMPLES, TIME_PAIR, EVENT, END)):
+    """Read a run file block by block without loading it whole: for files of any size.
+
+    Yields the header dictionary first, then ``(type, stream, t_local_us, seq, flags, payload)`` for
+    every sound block. Payloads of block types not in ``payload_types`` are skipped unread and come
+    back as None, which makes a pass for the time marks alone fast. Reading stops at the first
+    damaged block; ``read_run`` is the reader that searches on past damage.
+    """
+    with open(path, "rb") as f:
+        start = f.read(8)
+        if start[:4] != MAGIC:
+            raise ValueError("not a run file (magic bytes differ)")
+        version, n = struct.unpack("<HH", start[4:8])
+        if version != VERSION:
+            raise ValueError(f"run file version {version}; this reader handles version {VERSION}")
+        yield json.loads(f.read(n).decode("utf-8"))
+        while True:
+            head = f.read(24)
+            if len(head) < 24 or head[:2] != BLOCK_MAGIC or struct.unpack("<H", head[22:24])[0] != crc16(head[:22]):
+                return
+            _, btype, stream, length, t_us, seq, flags = HEAD.unpack(head[:22])
+            if btype not in payload_types:
+                f.seek(length + 4, 1)
+                yield btype, stream, t_us, seq, flags, None
+                continue
+            payload, tail = f.read(length), f.read(4)
+            if len(payload) < length or len(tail) < 4:
+                return
+            if struct.unpack("<I", tail)[0] == zlib.crc32(payload):
+                yield btype, stream, t_us, seq, flags, payload

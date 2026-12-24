@@ -54,7 +54,7 @@ class SimNode(Node):
         dev = self.devices[device_id]
         kind, rate, channels = dev["kind"], float(dev["rate_hz"]), dev["channels"]
         n = max(int(round(seconds * rate)), 1)
-        t = np.arange(n) / rate
+        t = self.local_us() / 1e6 + np.arange(n) / rate   # continuous from one call to the next
         noise = self._rng.standard_normal((n, len(channels)))
         dtype, scale, unit = _RAW.get(kind, ("float32", 1.0, ""))
         if kind == "accelerometer":      # 1 g on z, a 120 Hz line and broadband noise, in g
