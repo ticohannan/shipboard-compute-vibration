@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 
 from .protocol import BROADCAST, REPLY, Frame, FrameReader, Msg, Status, json_payload, wire_bytes
@@ -139,6 +140,50 @@ class PipeTransport:
             proc.stdout.close()
 
 
+class Wire:
+    """An in-process shared line: every tap hears what the other taps write, as stations on one
+    RS485 cable do. For tests and the notebook's practice mode."""
+
+    def __init__(self):
+        self.taps: list[WireTap] = []
+
+    def tap(self) -> "WireTap":
+        tap = WireTap(self)
+        self.taps.append(tap)
+        return tap
+
+
+class WireTap:
+    """One station's connection to a ``Wire``. ``connected = False`` is a pulled plug: nothing
+    goes out and nothing comes in until it is set back."""
+
+    def __init__(self, wire: Wire):
+        self._wire = wire
+        self._rx = bytearray()
+        self._cond = threading.Condition()
+        self.connected = True
+
+    def write(self, data: bytes) -> None:
+        if not self.connected:
+            return
+        for tap in self._wire.taps:
+            if tap is not self and tap.connected:
+                with tap._cond:
+                    tap._rx += data
+                    tap._cond.notify_all()
+
+    def read(self, timeout: float) -> bytes:
+        with self._cond:
+            if not self._rx and timeout > 0:
+                self._cond.wait(timeout)
+            data = bytes(self._rx)
+            self._rx.clear()
+        return data
+
+    def close(self) -> None:
+        self.connected = False
+
+
 def open_transport(url: str, baud: int = 115200):
     return SerialTransport(url, baud)
 
@@ -153,6 +198,7 @@ class Bus:
         self.retries = retries
         self._seq = 0
         self._reader = FrameReader()
+        self._lock = threading.RLock()   # one exchange at a time: background monitors share the bus with the cells
         self.stats = {"requests": 0, "retries": 0, "timeouts": 0, "bytes_out": 0, "bytes_in": 0}
 
     @property
@@ -160,13 +206,18 @@ class Bus:
         return self._reader.errors
 
     def broadcast(self, mtype: int, payload: bytes = b"") -> None:
-        self._seq = (self._seq + 1) & 0xFF
-        raw = Frame(BROADCAST, self.address, self._seq, mtype, payload).encode()
-        self.transport.write(raw)
-        self.stats["bytes_out"] += len(raw)
+        with self._lock:
+            self._seq = (self._seq + 1) & 0xFF
+            raw = Frame(BROADCAST, self.address, self._seq, mtype, payload).encode()
+            self.transport.write(raw)
+            self.stats["bytes_out"] += len(raw)
 
     def request(self, dst: int, mtype: int, payload: bytes = b"", timeout: float | None = None) -> bytes:
         """Send one request; return the reply payload after the status byte."""
+        with self._lock:
+            return self._request(dst, mtype, payload, timeout)
+
+    def _request(self, dst: int, mtype: int, payload: bytes, timeout: float | None) -> bytes:
         timeout = self.timeout if timeout is None else timeout
         self.stats["requests"] += 1
         for attempt in range(self.retries + 1):

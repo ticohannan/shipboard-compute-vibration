@@ -9,7 +9,11 @@ uses the bus.
 * accepts one TCP client at a time (the orchestration laptop, as ``socket://host:port``) and
   passes its frames to the bus and the replies back, one request at a time;
 * answers frames addressed to its own node itself, without putting them on the bus;
-* optionally polls every node's STATUS into a log file.
+* optionally polls every node's STATUS into a log file;
+* optionally sends a short PING (a heartbeat) to chosen stations every few seconds, keeps a tally
+  per station of what answered, and reports it as the self-test ``bus_peers`` of its own node.
+  The orchestration laptop is such a station once it has handed the bus over: its adapter stays
+  on the line and answers (rigkit.heartbeat.BusListener).
 
 Frames are never interleaved: a request holds the bus until its reply arrives or the wait runs
 out, and time marks go out only between requests.
@@ -45,6 +49,15 @@ class BusService:
         self.status_addresses: list[int] = []
         self.status_period_s = 10.0
         self.status_reply_wait_s = 0.15   # a silent node costs this much bus time per poll
+        self.heartbeat_addresses: list[int] = []
+        self.heartbeat_period_s = 2.0
+        self.heartbeat_reply_wait_s = 0.15   # as above, per heartbeat
+        self.heartbeat_lost_after = 3        # this many silent heartbeats in a row: the station counts as lost
+        self.peers: dict[int, dict] = {}
+        self._log_lock = threading.Lock()
+        self._heartbeats = 0
+        if node is not None:
+            node.extra_tests["bus_peers"] = lambda args: self.peer_report()
 
     # ---- lifecycle ---------------------------------------------------------------------
     def start(self) -> "BusService":
@@ -53,6 +66,8 @@ class BusService:
             targets.append(self._sync_loop)
         if self.status_log and self.status_addresses:
             targets.append(self._status_loop)
+        if self.heartbeat_addresses and self.heartbeat_period_s:
+            targets.append(self._heartbeat_loop)
         for target in targets:
             t = threading.Thread(target=target, daemon=True)
             t.start()
@@ -94,8 +109,12 @@ class BusService:
                 pass
 
     # ---- requests ------------------------------------------------------------------------------
-    def exchange(self, raw: bytes, wait_s: float | None = None) -> bytes:
-        """Pass one encoded frame (with its trailing zero) to its destination; return the encoded reply or b''."""
+    def exchange(self, raw: bytes, wait_s: float | None = None, for_client: bool = False) -> bytes:
+        """Pass one encoded frame (with its trailing zero) to its destination; return the encoded reply or b''.
+
+        ``for_client`` marks a frame from the TCP client: only then does a newer client frame end the wait.
+        The service's own polls and heartbeats wait their full time, or traffic from the client would
+        make stations look silent."""
         try:
             frame = Frame.decode(raw[:-1])
         except FrameError:
@@ -122,7 +141,7 @@ class BusService:
                     if got.src == frame.dst and got.seq == frame.seq and got.type == (frame.type | REPLY):
                         self.stats["replies"] += 1
                         return got.encode()
-                if self._client_gave_up():
+                if for_client and self._client_gave_up():
                     break
             self.stats["no_reply"] += 1
             return b""
@@ -175,7 +194,7 @@ class BusService:
                 if raw is None:
                     time.sleep(0.002)
                     continue
-                reply = self.exchange(raw)
+                reply = self.exchange(raw, for_client=True)
                 if reply:
                     try:
                         conn.sendall(reply)
@@ -196,8 +215,68 @@ class BusService:
                     payload = Frame.decode(reply[:-1]).payload
                     if payload[:1] == b"\x00":
                         entry["reply"] = json.loads(payload[1:])
-                with self.status_log.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(entry) + "\n")
+                self._note_peer(addr, entry["reply"] is not None, None)
+                self._log(entry)
+
+    def _log(self, entry: dict) -> None:
+        if self.status_log:
+            with self._log_lock, self.status_log.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(entry) + "\n")
+
+    # ---- heartbeat ----------------------------------------------------------------------------------
+    def heartbeat(self, addr: int) -> bool:
+        """One PING to a station; True when it answered. The payload is "hb" and a running count."""
+        self._heartbeats += 1
+        self._seq = (self._seq + 1) & 0xFF
+        raw = Frame(addr, self.address, self._seq, Msg.PING, b"hb" + struct.pack("<I", self._heartbeats)).encode()
+        t0 = time.monotonic()
+        answered = bool(self.exchange(raw, wait_s=self.heartbeat_reply_wait_s))
+        self._note_peer(addr, answered, time.monotonic() - t0)
+        return answered
+
+    def _heartbeat_loop(self) -> None:
+        while not self._stop.wait(self.heartbeat_period_s):
+            for addr in self.heartbeat_addresses:
+                try:
+                    self.heartbeat(addr)
+                except OSError:
+                    self._note_peer(addr, False, None)
+
+    def _note_peer(self, addr: int, answered: bool, round_trip_s: float | None) -> None:
+        """Tally of one station. A heartbeat station that starts or stops answering gets a line in the status log."""
+        p = self.peers.setdefault(addr, {"polls": 0, "replies": 0, "missed_run": 0, "last_reply_utc_ns": None,
+                                         "rtt_ms": None, "answering": None})
+        p["polls"] += 1
+        was = p["answering"]
+        if answered:
+            p["replies"] += 1
+            p["missed_run"] = 0
+            p["last_reply_utc_ns"] = self.clock()
+            if round_trip_s is not None:
+                p["rtt_ms"] = round(1000 * round_trip_s, 2)
+            p["answering"] = True
+        else:
+            p["missed_run"] += 1
+            if p["missed_run"] >= self.heartbeat_lost_after:
+                p["answering"] = False
+        if p["answering"] != was and addr in self.heartbeat_addresses:
+            self._log({"utc_ns": self.clock(), "address": addr,
+                       "event": "heartbeat answering" if p["answering"] else "heartbeat lost",
+                       "missed_run": p["missed_run"]})
+
+    def peer_report(self) -> dict:
+        """What this bus master hears from each station it polls (self-test ``bus_peers``)."""
+        now = self.clock()
+        peers = {}
+        blank = {"polls": 0, "replies": 0, "missed_run": 0, "last_reply_utc_ns": None, "rtt_ms": None, "answering": None}
+        for addr in sorted(set(self.peers) | set(self.heartbeat_addresses)):
+            p = self.peers.get(addr, blank)
+            last = p["last_reply_utc_ns"]
+            peers[str(addr)] = {"hb": addr in self.heartbeat_addresses, "answering": p["answering"],
+                                "polls": p["polls"], "replies": p["replies"], "missed_run": p["missed_run"],
+                                "age_s": None if last is None else round((now - last) / 1e9, 1), "rtt_ms": p["rtt_ms"]}
+        return {"utc_ns": now, "sync_sent": self.stats["sync_sent"], "clients": self.stats["clients"],
+                "heartbeat_period_s": self.heartbeat_period_s, "peers": peers}
 
 
 def serial_gps_reader(port: str, baud: int = 9600):

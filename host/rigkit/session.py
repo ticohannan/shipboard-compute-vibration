@@ -5,10 +5,14 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config as cfgmod
+
+
+_LOG_LOCK = threading.Lock()   # background monitors log too
 
 
 class Session:
@@ -23,7 +27,7 @@ class Session:
 
     def log(self, event: str, **data) -> dict:
         entry = {"utc": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "event": event, **data}
-        with self.log_path.open("a", encoding="utf-8") as f:
+        with _LOG_LOCK, self.log_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, default=str) + "\n")
         return entry
 

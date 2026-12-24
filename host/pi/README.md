@@ -5,7 +5,8 @@
 - sends a time mark (TIME_SYNC and TIME_FOLLOWUP) every second from the system clock, which chrony holds on GPS time;
 - opens TCP port 5485, through which the orchestration laptop uses the bus (`BUS_URL = "socket://<pi address>:5485"` in the notebook);
 - answers the control-bus messages itself as node `pi` (address 1): DS18B20 probes, GPS, files, runs, self-tests `onewire_scan`, `pps`, `gps`, `chrony`, `sd_speed`;
-- appends every node's status to `status.jsonl` every 10 s.
+- appends every node's status to `status.jsonl` every 10 s;
+- sends a heartbeat PING every 2 s to the stations in `heartbeat_addresses` (default: 16, the orchestration laptop's adapter, which stays on the line as a listening station), writes `heartbeat answering` and `heartbeat lost` lines to `status.jsonl`, and reports the tally as self-test `bus_peers`. A station that is not on the line costs 0.15 s of bus time per heartbeat: set `"heartbeat_addresses": []` in `/etc/rig/pi.json` when the laptop's adapter is not connected.
 
 The logic is in `host/rigkit/bridge.py` and `host/rigkit/pinode.py` and is tested in `host/tests/test_pi_service.py` against simulated nodes. It has not yet run on a Pi: the steps below are the plan, with *assumed* pin choices from `host/laptop/configs/bench_example.json`.
 
@@ -29,6 +30,6 @@ The logic is in `host/rigkit/bridge.py` and `host/rigkit/pinode.py` and is teste
 
 ## Checks from the notebook
 
-Section 5 and 6 of `host/laptop/orchestration.ipynb`: ping through the door, `rig.selftest("pi", "pps")` (pulses counted in 2 s), `rig.selftest("pi", "gps")` (fix and satellites), `rig.selftest("pi", "chrony")` (reference, stratum, offset), `rig.selftest("pi", "onewire_scan")`, and the NTP offset between laptop and Pi.
+Section 5 and 6 of `host/laptop/orchestration.ipynb`: ping through the door, `rig.selftest("pi", "pps")` (pulses counted in 2 s), `rig.selftest("pi", "gps")` (fix and satellites), `rig.selftest("pi", "chrony")` (reference, stratum, offset), `rig.selftest("pi", "onewire_scan")`, and the NTP offset between laptop and Pi. Section 4.1 shows the serial heartbeat in both directions; `rig.selftest("pi", "bus_peers")` gives the Pi's tally directly. Test plan: `docs/bringup/heartbeat-links.md`.
 
 Prepared with assistance from AI.

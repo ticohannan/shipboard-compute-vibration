@@ -41,6 +41,7 @@ class Node:
         self._sync_latch: dict[int, int] = {}
         self._pairs: list[tuple[int, int]] = []
         self._t0 = time.monotonic()
+        self.extra_tests: dict = {}   # self-test name -> function(args) -> result, added by the program around the node
 
     # ---- hooks for subclasses ----------------------------------------------------
     def local_us(self) -> int:
@@ -160,7 +161,8 @@ class Node:
             return Status.OK, b""
         if mtype == Msg.SELFTEST:
             args = json.loads(payload)
-            result = self.selftest(args)
+            extra = self.extra_tests.get(args.get("test"))
+            result = extra(args) if extra else self.selftest(args)
             if result is None:
                 return Status.BAD_ARGUMENT, f"unknown test {args.get('test')}".encode()
             return self._json({"test": args["test"], **result})

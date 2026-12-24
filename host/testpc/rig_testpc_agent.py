@@ -23,9 +23,13 @@ def main() -> None:
     parser.add_argument("--host", default="0.0.0.0", help="address to listen on; use the test LAN address to limit it")
     parser.add_argument("--port", type=int, default=5486)
     parser.add_argument("--token", default=None, help="when set, every request must carry it")
+    parser.add_argument("--heartbeat-s", type=float, default=5.0,
+                        help="seconds between lines in heartbeat.jsonl in the run folder; 0 turns it off")
     args = parser.parse_args()
     agent = Agent(args.root, token=args.token)
     server = agent.serve(args.host, args.port)
+    if args.heartbeat_s > 0:
+        agent.start_heartbeat_log(args.heartbeat_s)
     print(f"rig test PC agent on {args.host}:{server.server_address[1]}, results in {Path(args.root).resolve()}",
           flush=True)
     try:

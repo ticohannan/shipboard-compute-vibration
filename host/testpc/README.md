@@ -8,6 +8,8 @@
 
 **Diagnostics.** Using only what Windows ships (`Get-WinEvent`, `Get-CimInstance`, `typeperf`, `w32tm`) and `nvidia-smi` from the GPU driver: hardware-error, driver-reset, restart, crash and hang events since the run began; an inventory with drive reliability counters; once-per-second GPU state including the PCIe link generation and width; once-per-second performance counters; crash dumps of the load processes.
 
+**Heartbeat.** The agent answers `POST /heartbeat` with its clock, the run and the state of the loads, which the notebook polls every 2 s for its link-status board. It also appends the same line to `heartbeat.jsonl` in the run's folder every 5 s (`--heartbeat-s`, 0 turns it off): after a crash, the last line shows until when the PC was alive.
+
 The logic is in `host/rigkit` and is tested in `host/tests/test_testpc.py` on Linux, with the GPU kernels run on numpy in place of CuPy and the Windows parsers fed recorded text. None of it has run on the test PC yet: expect to adjust commands there.
 
 ## Setup on the test PC

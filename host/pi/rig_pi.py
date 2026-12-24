@@ -34,6 +34,8 @@ DEFAULTS = {
     "pps_path": "/sys/class/pps/pps0/assert",
     "status_addresses": [2, 3],
     "status_period_s": 10.0,
+    "heartbeat_addresses": [16],      # stations pinged as a heartbeat: the orchestration laptop's adapter (assumed address)
+    "heartbeat_period_s": 2.0,
 }
 
 
@@ -54,6 +56,8 @@ def main() -> None:
     service.status_log = Path(settings["data_dir"]) / "status.jsonl"
     service.status_addresses = settings["status_addresses"]
     service.status_period_s = settings["status_period_s"]
+    service.heartbeat_addresses = settings["heartbeat_addresses"]
+    service.heartbeat_period_s = settings["heartbeat_period_s"]
     service.start()
     print(f"rig_pi: bus {settings['rs485_port']} at {settings['rs485_baud']} baud, TCP port {service.port}, "
           f"data in {settings['data_dir']}", flush=True)

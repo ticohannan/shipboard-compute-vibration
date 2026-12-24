@@ -7,7 +7,9 @@ The agent is a small HTTP service on the test LAN. It can
 * launch an external workload, or confirm that one is already running, watch it, and
   optionally send it a fixed request at intervals to time the answer and hash it;
 * collect the hardware diagnostics Windows exposes (rigkit.windiag);
-* hand the result files to the laptop.
+* hand the result files to the laptop;
+* answer a cheap ``heartbeat`` call, and write its own heartbeat line to a file every few seconds,
+  so that after a crash the last line shows until when the computer was alive.
 
 Every call is ``POST /<name>`` with a JSON object of arguments and returns JSON. Files come from
 ``GET /file?name=...``. When a token is set, each request must carry it in ``X-Rig-Token``.
@@ -34,7 +36,7 @@ from pathlib import Path
 from . import windiag
 from .burst import BurstRunner
 
-CALLS = {"status", "time_status", "session", "burst_reference", "burst_start", "burst_stop", "external_ensure", "external_stop",
+CALLS = {"heartbeat", "status", "time_status", "session", "burst_reference", "burst_start", "burst_stop", "external_ensure", "external_stop",
          "diag_snapshot", "diag_start", "diag_stop", "diag_events", "files"}
 
 
@@ -48,6 +50,20 @@ def process_names() -> set[str]:
         return {line.strip().lower() for line in out.splitlines() if line.strip()}
     except (OSError, subprocess.TimeoutExpired):
         return set()
+
+
+def system_uptime_s() -> float | None:
+    """Seconds since the operating system started, or None when it cannot be read.
+    A small value after a gap in the heartbeat means the computer restarted."""
+    try:
+        if platform.system() == "Windows":
+            import ctypes
+
+            ctypes.windll.kernel32.GetTickCount64.restype = ctypes.c_uint64
+            return ctypes.windll.kernel32.GetTickCount64() / 1000.0
+        return float(Path("/proc/uptime").read_text().split()[0])
+    except (OSError, AttributeError, ValueError, IndexError):
+        return None
 
 
 def http_probe(url: str, body=None, timeout: float = 5.0) -> dict:
@@ -75,6 +91,7 @@ class External:
         self.start_timeout_s, self.restart, self.watch_s, self.probe, self.clock = start_timeout_s, restart, watch_s, probe, clock
         self.proc: subprocess.Popen | None = None
         self.launches = 0
+        self.last_running: bool | None = None   # as last seen by ensure() or the watcher
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.log_path = folder / f"external_{name}.jsonl"
@@ -108,7 +125,7 @@ class External:
             deadline = time.monotonic() + self.start_timeout_s
             while not self.is_running() and time.monotonic() < deadline and self.proc.poll() is None:
                 time.sleep(0.2)
-        running = self.is_running()
+        running = self.last_running = self.is_running()
         self._note(event="ensure", running=running, already_running=already)
         if self._thread is None:
             self._thread = threading.Thread(target=self._watch, daemon=True)
@@ -119,7 +136,7 @@ class External:
     def _watch(self) -> None:
         was_running, next_probe = True, 0.0
         while not self._stop.wait(self.watch_s):
-            running = self.is_running()
+            running = self.last_running = self.is_running()
             if running != was_running:
                 self._note(event="up" if running else "down",
                            exit_code=self.proc.poll() if self.proc else None)
@@ -155,8 +172,48 @@ class Agent:
         self.burst: BurstRunner | None = None
         self.externals: dict[str, External] = {}
         self.loggers: list[subprocess.Popen] = []
+        self.started_utc_ns = clock()            # changes when the agent restarts
+        self._beats = 0
+        self._last_request = None                # monotonic time of the latest request from the laptop
+        self._beat_stop = threading.Event()
+        self._beat_thread: threading.Thread | None = None
 
     # ---- calls ---------------------------------------------------------------------------------
+    def heartbeat(self) -> dict:
+        """Cheap sign of life with the state of the loads. Starts no program and asks no workload:
+        the state of an external workload is the one its watcher saw last."""
+        self._beats += 1
+        uptime = system_uptime_s()
+        return {"utc_ns": self.clock(), "beat": self._beats, "started_utc_ns": self.started_utc_ns,
+                "system_uptime_s": None if uptime is None else round(uptime, 1), "run_id": self.run_id,
+                "burst_running": bool(self.burst and self.burst.running),
+                "burst_counts": dict(self.burst.counts) if self.burst else {},
+                "externals": {n: e.last_running for n, e in self.externals.items()},
+                "diagnostic_loggers": sum(1 for p in self.loggers if p.poll() is None),
+                "since_request_s": None if self._last_request is None
+                else round(time.monotonic() - self._last_request, 1)}
+
+    def start_heartbeat_log(self, period_s: float = 5.0) -> None:
+        """Append a heartbeat line every ``period_s`` to ``heartbeat.jsonl`` in the current run folder,
+        whether or not the laptop is asking. ``since_request_s`` in it shows when the laptop was last heard."""
+        if self._beat_thread is not None:
+            return
+
+        def loop():
+            while not self._beat_stop.wait(period_s):
+                try:
+                    self.folder.mkdir(parents=True, exist_ok=True)
+                    with (self.folder / "heartbeat.jsonl").open("a", encoding="utf-8") as f:
+                        f.write(json.dumps(self.heartbeat()) + "\n")
+                except OSError:
+                    pass
+
+        self._beat_thread = threading.Thread(target=loop, daemon=True)
+        self._beat_thread.start()
+
+    def stop_heartbeat_log(self) -> None:
+        self._beat_stop.set()
+
     def status(self) -> dict:
         return {"host": platform.node(), "system": f"{platform.system()} {platform.release()}",
                 "python": sys.version.split()[0], "utc_ns": self.clock(), "run_id": self.run_id,
@@ -308,7 +365,9 @@ class Agent:
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
                     args = json.loads(self.rfile.read(length) or b"{}")
-                    self._send(200, getattr(agent, name)(**args))
+                    result = getattr(agent, name)(**args)
+                    agent._last_request = time.monotonic()
+                    self._send(200, result)
                 except (TypeError, ValueError, KeyError, OSError) as exc:
                     self._send(400, {"error": f"{type(exc).__name__}: {exc}"})
 
