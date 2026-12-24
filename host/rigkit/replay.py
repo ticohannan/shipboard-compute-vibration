@@ -26,7 +26,7 @@ from pathlib import Path
 import numpy as np
 
 from . import live as livemod
-from .runfile import SAMPLES, TIME_PAIR, scan_run
+from .runfile import PPS, SAMPLES, TIME_PAIR, scan_run
 
 
 def reduce_wave(x: np.ndarray, rate_hz: float, wave_rate_hz: float) -> tuple[np.ndarray, float]:
@@ -67,20 +67,24 @@ def spectrum_bins(x: np.ndarray, rate_hz: float, bins: int = 160, f_min: float |
 def run_clock(path) -> tuple[dict, callable]:
     """A run file's header and a function from node microseconds to UTC seconds.
 
-    Uses the file's time marks; with fewer than two, the header's start time and the first block.
+    Uses the file's GPS PPS edges where it has them and its time marks otherwise (``timesync.best_clock``);
+    with fewer than two marks, the header's start time and the first block.
     """
-    from .timesync import fit_clock
+    from .timesync import best_clock
 
     blocks = scan_run(path, payload_types=(TIME_PAIR,))
     header = next(blocks)
-    pairs, first = [], None
+    pairs, edges, first = [], [], None
     for btype, _stream, t_us, _seq, _flags, payload in blocks:
         if first is None and btype == SAMPLES:
             first = t_us
         if btype == TIME_PAIR and payload:
             pairs.append((t_us, int.from_bytes(payload[:8], "little")))
-    if len(pairs) >= 2:
-        to_ns = fit_clock(pairs)["to_utc_ns"]
+        elif btype == PPS:
+            edges.append(t_us)
+    fit = best_clock(pairs, edges)
+    if fit:
+        to_ns = fit["to_utc_ns"]
         return header, lambda t_us: float(to_ns(t_us)) / 1e9
     start_s = (header.get("start_utc_ns") or 0) / 1e9
     first = first or 0

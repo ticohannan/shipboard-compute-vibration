@@ -12,7 +12,10 @@ is returned as ``truth`` and is the yardstick for the tools:
 * the second accelerometer follows the first through a resonance of known frequency and Q;
 * slams: short decaying bursts at known times;
 * load jobs whose chance of a wrong result rises with the vibration level by a known rule;
-* one sensor fault of each kind, if asked for (``faults=True``): a stuck stretch, clipping, a gap.
+* one sensor fault of each kind, if asked for (``faults=True``): a stuck stretch, clipping, a gap;
+* GPS PPS edges on the loggers that have a PPS input in the configuration (``pps=False`` leaves them
+  out): time marks that arrive late by a known amount with a known spread, and a logger clock that
+  wanders off a straight line.
 
 None of this is a model of any real vessel or computer; the numbers are chosen to be easy to find again.
 """
@@ -34,6 +37,15 @@ TRUTH = {   # every value made up
     "growth": (0.3, 1.0),           # the sea's strength at the start and at the end, as a factor
     "job_period_s": 0.25, "p_fail_calm": 0.002, "p_fail_rough": 0.10, "flash_period_s": 5.0, "flash_ms": 100,
     "course_deg": 90.0, "speed_kn": 5.0,
+}
+PPS_TRUTH = {   # every value made up; make_session takes a dict changing any of these as ``pps``
+    "mark_delay_us": 350.0,        # every time mark reaches the logger this late
+    "stamp_tick_us": 200.0,        # and is stamped up to this much later still (evenly spread)
+    "edge_jitter_us": 1.0,         # standard deviation of the PPS edge's capture time
+    "wander_us": 150.0,            # the logger's clock strays from a constant rate by this much, as a sine
+    "wander_period_s": 90.0,
+    "missing_s": None,             # (from, to) session seconds without PPS edges
+    "noise_edges": 0,              # edges that are not PPS edges, at made-up times
 }
 
 
@@ -59,6 +71,14 @@ def _resonator(x, rate_hz: float, fn: float, q: float, state=None):
     return lfilter([1 - sp, 2 * (sp - c), e * e - sp], [1.0, -2 * c, e * e], x, axis=0, zi=state)
 
 
+def node_clock_us(truth: dict, node: str, t):
+    """What ``node``'s own clock read (microseconds) at session time ``t`` (seconds from the session's
+    start) in a practice session with the given ``truth``."""
+    c = truth["clock"][node]
+    t = np.asarray(t, dtype=np.float64)
+    return c["offset_us"] + t * (1 + c["ppm"] * 1e-6) * 1e6 + c["wander_us"] * np.sin(2 * np.pi * t / c["wander_period_s"])
+
+
 def sea(t, seconds: float, truth: dict = TRUTH):
     """The session's strength factor at time ``t`` (seconds from its start)."""
     lo, hi = truth["growth"]
@@ -67,11 +87,15 @@ def sea(t, seconds: float, truth: dict = TRUTH):
 
 def make_session(folder, cfg: dict, seconds: float = 60.0, start_utc: float | None = None, seed: int = 0,
                  faults: bool = False, slams: int = 3, lib=None, truth: dict | None = None,
-                 clock_error_s: dict | None = None, video: bool = False) -> dict:
+                 clock_error_s: dict | None = None, video: bool = False, pps: bool | dict | None = None) -> dict:
     """Write the practice session into ``folder`` (see the module text). Returns the truth, with the slam
     and fault times added. ``clock_error_s`` ({logger: seconds}) makes a logger's time marks wrong by that
     much, for trying the sync check. ``video`` adds a short camera recording with a lamp flash at each slam
-    (needs OpenCV)."""
+    (needs OpenCV). Every logger with a PPS input in the configuration gets its edges, late time marks and a
+    wandering clock, with the values of ``PPS_TRUTH`` or those in a dict given as ``pps``; ``pps=False``
+    leaves all that out, and a logger named in ``clock_error_s`` gets none either (edges would put its
+    clock right). ``truth["pps"]`` holds the values, ``truth["clock"]`` what each logger's clock did, and
+    ``node_clock_us`` computes it."""
     import time
 
     from . import config as cfgmod
@@ -88,6 +112,17 @@ def make_session(folder, cfg: dict, seconds: float = 60.0, start_utc: float | No
                   "faults": {}})
     (folder / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
     two_pi = 2 * np.pi
+    pps_nodes = {dev.get("node") for dev in cfg["devices"].values() if dev.get("part") == "pps_input"} \
+        - {node for node, wrong in (clock_error_s or {}).items() if wrong}
+    pps = bool(pps_nodes) if pps is None else pps
+    pps_truth = {**PPS_TRUTH, **(pps if isinstance(pps, dict) else {})}
+    pps_nodes = pps_nodes if pps else set()
+    pps_rng = np.random.default_rng([seed, 11])      # its own draws, so the sensors' data does not depend on it
+    if pps_nodes:
+        truth["pps"] = {**pps_truth, "nodes": sorted(pps_nodes),
+                        "mark_offset_us": -(pps_truth["mark_delay_us"] + pps_truth["stamp_tick_us"] / 2),
+                        "mark_jitter_us": pps_truth["stamp_tick_us"] / np.sqrt(12.0)}
+    truth["clock"] = {}
 
     def motion(t):
         s = sea(t, seconds, truth)
@@ -123,9 +158,12 @@ def make_session(folder, cfg: dict, seconds: float = 60.0, start_utc: float | No
     accelerometers = [d for d in cfg["devices"] if lib.part(cfg["devices"][d]["part"])["kind"] == "accelerometer"]
     for n, (node, devices) in enumerate(sorted(nodes.items())):
         ppm, offset_us = 15.0 * n, 1_000_000 * (n + 1)
+        has_pps = node in pps_nodes
+        truth["clock"][node] = {"ppm": ppm, "offset_us": offset_us, "wander_us": pps_truth["wander_us"] if has_pps else 0.0,
+                                "wander_period_s": pps_truth["wander_period_s"] if has_pps else 1.0}
 
-        def local(t, ppm=ppm, offset_us=offset_us):          # the node's own clock at session time t
-            return int(round(offset_us + t * (1 + ppm * 1e-6) * 1e6))
+        def local(t, node=node):          # the node's own clock at session time t
+            return int(round(float(node_clock_us(truth, node, t))))
 
         streams = []
         for d in devices:
@@ -149,7 +187,18 @@ def make_session(folder, cfg: dict, seconds: float = 60.0, start_utc: float | No
                     at += truth["flash_period_s"] + float(rng.uniform(0, 0.1))
             wrong = float((clock_error_s or {}).get(node, 0.0))
             for k in range(int(seconds) + 1):
-                w.time_pair(local(float(k)), int((t0 + k + wrong) * 1e9), k)
+                late = (pps_truth["mark_delay_us"] + pps_rng.uniform(0, pps_truth["stamp_tick_us"])) / 1e6 if has_pps else 0.0
+                w.time_pair(local(k + late), int((t0 + k + wrong) * 1e9), k)
+            if has_pps:       # an edge at every whole UTC second, whatever fraction of a second the session began at
+                count, last = 0, None
+                gone = pps_truth["missing_s"] or (0.0, 0.0)
+                at = [float(u - t0) for u in range(int(np.ceil(t0)), int(np.floor(t0 + seconds)) + 1)]
+                edges = [local(s) + int(round(pps_rng.normal(0, pps_truth["edge_jitter_us"]))) for s in at if not gone[0] <= s < gone[1]]
+                edges += [local(float(s)) for s in pps_rng.uniform(1, seconds - 1, int(pps_truth["noise_edges"]))]
+                for e in sorted(edges):
+                    count += 1
+                    w.pps(e, count, 0 if last is None else e - last)
+                    last = e
             if node == "pi" or not any(s["kind"] == "accelerometer" for s in streams):
                 for k in range(int(seconds)):
                     stamp = time.gmtime(t0 + k)

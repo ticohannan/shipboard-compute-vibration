@@ -373,3 +373,103 @@ def test_led_outputs_on_the_firmware_node(rig):
 
 def test_led_outputs_on_the_python_node(cfg, lib):
     check_outputs(Rig.simulated(cfg, lib))
+
+
+def check_pps(rig, late_b_us: float = 0.0):
+    """GPS PPS input, the same checks for the firmware's node code and for the Python node."""
+    if not rig.is_simulated:            # a simulated node is made with its configuration; the firmware waits for it
+        before = rig.bus.request_json(2, Msg.STATUS)
+        assert before["pps_pin"] == -1 and before["pps_edges"] == 0 and before["pps_age_ms"] is None
+        assert rig.bus.request_json(2, Msg.TIME_REPORT)["pps"] == []
+    for node in ("teensy_a", "teensy_b"):
+        rig.push_config(node)
+    rig.time_sync(count=3, interval_s=0.05)
+    time.sleep(2.3)
+    for address in (2, 3):
+        status = rig.bus.request_json(address, Msg.STATUS)
+        assert status["pps_pin"] == 3 and status["pps_edges"] in (2, 3) and status["pps_rejected"] == 0
+        assert 0 <= status["pps_age_ms"] < 1100
+        held = rig.bus.request_json(address, Msg.TIME_REPORT)["pps"]
+        assert len(held) == status["pps_edges"] and np.allclose(np.diff(held), 1e6, atol=300)     # one a second, on the node clock
+    table = rig.pps().set_index("device")
+    assert list(table.index) == ["pps_a", "pps_b"] and list(table.pin) == ["3", "3"] and (table.edges >= 2).all()
+    assert (table.rejected == 0).all() and table.mark_offset_us.notna().all()
+    for address in (2, 3):
+        rig.bus.request_json(address, Msg.ARM, {"run_id": "pps", "start_utc_ns": 0})
+    for _ in range(8):
+        rig.time_sync(count=2, interval_s=0.05)
+        time.sleep(0.4)
+    for address in (2, 3):
+        rig.bus.request_json(address, Msg.STOP, {"stop_utc_ns": 0})
+    offsets = {}
+    for node, address in (("teensy_a", 2), ("teensy_b", 3)):
+        parts = sorted(f["name"] for f in rig.list_files(node) if f["name"].startswith("run_pps_p"))
+        runs = [read_run(rig.read_file(node, name)) for name in parts]
+        edges = [t for run in runs for t in run.pps_edges]
+        info = [i for run in runs for i in run.pps_info]
+        pairs = [p for run in runs for p in run.time_pairs]
+        assert len(edges) >= 3 and all(run.problems == [] for run in runs)
+        numbers = [n for n, _gap in info]
+        assert numbers == list(range(numbers[0], numbers[0] + len(numbers))) and numbers[0] >= 3      # counted from the input's setup
+        assert np.allclose([gap for _n, gap in info], 1e6, atol=300) and np.allclose(np.diff(edges), 1e6, atol=300)
+        assert rig.bus.request_json(address, Msg.STATUS)["pps_edges"] >= numbers[-1]
+        fit = timesync.best_clock(pairs, edges)
+        assert fit["source"] == "pps" and fit["edges_used"] == len(edges) and fit["seconds_missing"] == 0
+        assert fit["residual_max_us"] < 300 and fit["marks_compared"] >= 3
+        offsets[node] = fit["mark_offset_us"]
+        # every edge sits on a whole second of the clock built from them
+        on_edges = np.asarray(fit["to_utc_ns"](np.array(edges, dtype=float)))
+        assert np.abs(on_edges - np.round(on_edges / 1e9) * 1e9).max() < 1000          # ns
+    assert abs(offsets["teensy_a"]) < 20000        # pipe and scheduler delays on this computer, not line timing
+    if late_b_us:       # an edge stamped late moves what the marks measure against it by as much, the other way
+        assert abs((offsets["teensy_b"] - offsets["teensy_a"]) - late_b_us) < 0.4 * late_b_us
+
+
+@pytest.fixture
+def pps_rig(emulator, cfg, lib, tmp_path):
+    commands = []
+    for name, address, ppm, extra in [("teensy_a", 2, 30, []), ("teensy_b", 3, -15, ["--pps-late-us", "20000"])]:
+        (tmp_path / name).mkdir()
+        commands.append([str(emulator), "--address", str(address), "--name", name, "--dir", str(tmp_path / name),
+                         "--clock-ppm", str(ppm), "--part-bytes", "400000", "--pps", "1", *extra])
+    transport = PipeTransport(commands)
+    rig = Rig(cfg, lib, Bus(transport, 16, timeout=2.0, retries=1))
+    rig.folder = tmp_path
+    yield rig
+    transport.close()
+
+
+def test_pps_edges_on_the_firmware_node(pps_rig):
+    check_pps(pps_rig, late_b_us=20000.0)
+
+
+def test_pps_edges_on_the_python_node(cfg, lib):
+    check_pps(Rig.simulated(cfg, lib))
+
+
+def test_firmware_rejects_edges_that_come_too_soon(emulator, cfg, lib, tmp_path):
+    (tmp_path / "teensy_a").mkdir()
+    transport = PipeTransport([[str(emulator), "--address", "2", "--name", "teensy_a", "--dir", str(tmp_path / "teensy_a"),
+                                "--pps", "1", "--pps-bounce-us", "5000"]])
+    try:
+        rig = Rig(cfg, lib, Bus(transport, 16, timeout=2.0, retries=1))
+        rig.push_config("teensy_a")
+        time.sleep(2.3)
+        status = rig.bus.request_json(2, Msg.STATUS)
+        assert status["pps_edges"] in (2, 3) and status["pps_rejected"] == status["pps_edges"]
+        assert np.allclose(np.diff(rig.bus.request_json(2, Msg.TIME_REPORT)["pps"]), 1e6, atol=300)
+    finally:
+        transport.close()
+
+
+def test_python_node_rejects_edges_that_come_too_soon():
+    from rigkit.simnode import SimNode
+
+    node = SimNode(2, "teensy_a", {"pps_a": {"kind": "timing", "part": "pps_input", "pins": {"in": "3"}}})
+    node.faults["no_pps"] = True                    # only the edges given here
+    for t in (1_000_000, 1_005_000, 2_000_000, 2_099_999, 3_000_000):
+        node.pps_edge(t)
+    status = node.status()
+    assert status["pps_pin"] == 3 and status["pps_edges"] == 3 and status["pps_rejected"] == 2
+    assert node._pps_recent == [1_000_000, 2_000_000, 3_000_000]
+

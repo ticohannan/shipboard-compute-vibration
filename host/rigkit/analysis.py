@@ -122,7 +122,12 @@ def join_jobs(levels, jobs, ok: str = "ok"):
     if len(jobs):
         ends = jobs["end_utc_ns"].to_numpy(dtype="float64") / 1e9
         k = np.searchsorted(starts, ends, side="right") - 1
-        inside = (k >= 0) & (ends < starts[np.clip(k, 0, len(starts) - 1)] + window)
+        # A window runs to the next one's start where the two adjoin (their starts come from the sensor's
+        # own time stamps, so neighbours can be microseconds apart), so that no job falls between them.
+        until = starts + window
+        adjoin = np.nonzero(np.abs(starts[1:] - until[:-1]) <= 0.01 * window)[0]
+        until[adjoin] = starts[adjoin + 1]
+        inside = (k >= 0) & (ends < until[np.clip(k, 0, len(starts) - 1)])
         np.add.at(done, k[inside], 1)
         np.add.at(bad, k[inside & (jobs["outcome"].to_numpy() != ok)], 1)
     out["jobs"], out["failed"] = done, bad

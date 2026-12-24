@@ -170,6 +170,7 @@ class LinuxNode(Node):
                                    "rom_id": dev.get("rom_id")}
         self.devices = devices
         self.load_outputs(view.get("devices", {}))
+        self.load_pps(view.get("devices", {}))      # recorded if something calls pps_edge; the Pi's own PPS goes to chrony
 
     def output_write(self, pin, level: int) -> None:
         """Drive a GPIO with Raspberry Pi OS's ``pinctrl`` (on or off; no dimming). Switching takes some
@@ -181,6 +182,11 @@ class LinuxNode(Node):
         number = str(pin).upper().replace("GPIO", "")
         if shutil.which("pinctrl") and number.isdigit():
             subprocess.run(["pinctrl", "set", number, "op", "dh" if level >= 128 else "dl"], check=False, timeout=2)
+
+    def log_pps(self, local_us: int, number: int, gap_us: int) -> None:
+        with self._run_lock:
+            if self._writer is not None:
+                self._writer.pps(local_us, number, gap_us)
 
     def log_event(self, text: str, local_us: int | None = None) -> None:
         with self._run_lock:

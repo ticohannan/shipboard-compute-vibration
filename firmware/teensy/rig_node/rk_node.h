@@ -49,6 +49,10 @@ class Hal {
   virtual void streamStop(int i) = 0;
   // Copies up to maxSamples waiting samples; never blocks. tFirstUs = node clock of the first one.
   virtual int streamRead(int i, uint8_t *buf, int maxSamples, uint64_t *tFirstUs, uint16_t *flags) = 0;
+  // GPS PPS input. The board stamps each rising edge with the node clock in an interrupt and keeps the
+  // stamps until the node takes them. ppsBegin(-1) stops it.
+  virtual void ppsBegin(int pin) { (void)pin; }
+  virtual int ppsTake(uint64_t *times, int max) { (void)times; (void)max; return 0; }
   // Output pins (LEDs). level: 0 = off, 255 = fully on, between: dimmed where the pin can do it.
   virtual void outputMode(int pin) { (void)pin; }
   virtual void outputWrite(int pin, int level) { (void)pin; (void)level; }
@@ -185,6 +189,19 @@ class Node {
   } outs_[MAX_OUTPUTS];
   int nOuts_ = 0;
   uint32_t outSeed_ = 12345;
+  // GPS PPS input: a device of part "pps_input" names the pin. Every edge is counted, kept for
+  // TIME_REPORT and, during a run, written into the run file as a block of type 5 whose node time is the
+  // edge. The clock is not touched: like the time marks, edges are recorded and used when the file is read.
+  static const int PPS_KEEP = 8;
+  // An edge sooner than this after the last one is not recorded (assumed: longer than the GPS's pulse, so
+  // that ringing on its falling edge is left out; what else gets through is sorted out by the reader).
+  static const uint64_t PPS_MIN_GAP_US = 150000;
+  int ppsPin_ = -1;
+  uint32_t ppsEdges_ = 0, ppsRejected_ = 0;
+  uint64_t ppsLastUs_ = 0, ppsRecent_[PPS_KEEP];
+  int ppsNext_ = 0, ppsHeld_ = 0;
+  void loadPps();
+  void collectPps();
   void loadOutputs();
   void outputDrive(Output &o, int level);
   void outputFlash(Output &o, uint32_t ms);

@@ -19,6 +19,10 @@ Block types:
 2 time pair  payload u64 UTC ns, u16 sync number; ``t_local_us`` is the node clock at that sync mark
 3 event      payload UTF-8 text (JSON where possible)
 4 end        payload JSON totals; a file without it was cut short (power loss, card full)
+5 PPS edge   ``t_local_us`` is the node clock at a rising edge of the GPS's pulse per second; payload
+             u32 edge number since the input was set up, u32 microseconds since the edge before
+             (0 for the first). The edge carries no time of day: the reader takes its second from the
+             nearest time pair (``timesync.fit_clock_pps``)
 
 Every block is self-checking, so a reader recovers everything up to a damaged or missing
 tail and can resynchronise on the next "BK" with a valid header CRC.
@@ -40,7 +44,7 @@ MAGIC = b"RKR1"
 VERSION = 1
 BLOCK_MAGIC = b"BK"
 HEAD = struct.Struct("<2sBBIQIH")   # 22 bytes, then u16 header CRC
-SAMPLES, TIME_PAIR, EVENT, END = 1, 2, 3, 4
+SAMPLES, TIME_PAIR, EVENT, END, PPS = 1, 2, 3, 4, 5
 FLAG_LOST, FLAG_READ_ERROR = 1, 2
 
 
@@ -75,6 +79,10 @@ class RunWriter:
     def time_pair(self, t_local_us: int, utc_ns: int, sync_id: int = 0) -> None:
         self.f.write(_block(TIME_PAIR, 0, t_local_us, 0, 0, struct.pack("<QH", int(utc_ns), sync_id & 0xFFFF)))
 
+    def pps(self, t_local_us: int, number: int = 0, since_last_us: int = 0) -> None:
+        """A rising PPS edge at node time ``t_local_us``."""
+        self.f.write(_block(PPS, 0, t_local_us, 0, 0, struct.pack("<II", number & 0xFFFFFFFF, min(int(since_last_us), 0xFFFFFFFF))))
+
     def event(self, t_local_us: int, text) -> None:
         if not isinstance(text, str):
             text = json.dumps(text, separators=(",", ":"))
@@ -95,6 +103,8 @@ class Run:
         self._raw = [[] for _ in self.streams]
         self.blocks = [[] for _ in self.streams]      # per stream: (t_local_us, n_samples, seq, flags)
         self.time_pairs: list[tuple[int, int]] = []    # (local_us, utc_ns)
+        self.pps_edges: list[int] = []                 # node clock at each rising PPS edge
+        self.pps_info: list[tuple[int, int]] = []      # per edge: its number, microseconds since the edge before
         self.events: list[tuple[int, str]] = []
         self.end: dict | None = None
         self.problems: list[str] = []
@@ -131,10 +141,14 @@ class Run:
             out.append(t0 + step * np.arange(n))
         return np.concatenate(out) if out else np.zeros(0)
 
-    def clock_fit(self) -> dict | None:
-        from .timesync import fit_clock
+    def clock_fit(self, use_pps: bool = True) -> dict | None:
+        """The conversion from this run's node clock to UTC: from its PPS edges where it has them
+        (``source`` "pps", with the time marks' offset and jitter measured against them), otherwise the
+        straight line through its time marks (``source`` "marks"). ``use_pps=False`` gives the marks' line
+        whatever the file holds."""
+        from .timesync import best_clock
 
-        return fit_clock(self.time_pairs) if len(self.time_pairs) >= 2 else None
+        return best_clock(self.time_pairs, self.pps_edges if use_pps else ())
 
     def frame(self, device: str):
         """Samples of one device in physical units, with node time and, when time pairs exist, UTC."""
@@ -216,6 +230,9 @@ def read_run(source) -> Run:
         elif btype == TIME_PAIR:
             utc_ns, _ = struct.unpack("<QH", payload[:10])
             run.time_pairs.append((t_us, utc_ns))
+        elif btype == PPS:
+            run.pps_edges.append(t_us)
+            run.pps_info.append(struct.unpack_from("<II", payload) if len(payload) >= 8 else (0, 0))
         elif btype == EVENT:
             run.events.append((t_us, payload.decode("utf-8", "replace")))
         elif btype == END:

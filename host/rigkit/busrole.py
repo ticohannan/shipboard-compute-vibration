@@ -496,7 +496,8 @@ def connect(cfg: dict, rig, board: Board, log=None, folder=None, practice: bool 
             port: str | None = None, portal_port: int = 5480, token: str | None = None, link_id: str = "rs485",
             lan_id: str = "lan", me: str = "laptop", master: str = "pi", node_time: bool = True,
             clock_limit_ms: float | None = 50.0) -> BusControl:
-    """Set up role control, the serial heartbeat and the per-node time rows on ``board`` for a connected rig.
+    """Set up role control, the serial heartbeat and the per-node time rows on ``board`` for a connected rig
+    (and a ``pps:`` row for every node with a GPS PPS input in the configuration).
 
     Real rig: the role is the one ``rig`` was connected with (``bus_url`` starting ``socket://`` means the
     service is master and this computer listens). Practice mode: the rig's simulated nodes keep their
@@ -526,6 +527,10 @@ def connect(cfg: dict, rig, board: Board, log=None, folder=None, practice: bool 
         for node in rig.remote_nodes():
             board.add(f"time: {node}", heartbeat.node_time_link(
                 rig.bus, node, rig.addresses[node], folder / f"time_{node}.jsonl" if folder else None, simulated=practice))
+        for node in sorted({dev.get("node") for dev in cfg["devices"].values() if dev.get("part") == "pps_input"}
+                           & set(rig.remote_nodes())):
+            board.add(f"pps: {node}", heartbeat.node_pps_link(
+                rig.bus, node, rig.addresses[node], folder / f"pps_{node}.jsonl" if folder else None, simulated=practice))
     return control
 
 

@@ -167,7 +167,10 @@ def test_catalogue_lists_sessions_with_their_state(made, cfg, tmp_path):
     table = catalogue.build(root)
     assert len(table) == 3
     row = table.set_index("session").loc[ds.folder.name]
-    assert row.duration_s == pytest.approx(24.0, abs=0.2) and row.sensors == 12 and row.simulated and row.quality == "pass"
+    assert row.duration_s == pytest.approx(24.0, abs=0.2) and row.sensors == 12 and row.simulated
+    # teensy_b's clock is made wrong in this session, so it has no PPS edges: the one thing the check reports
+    assert row.quality == "pass with warnings"
+    assert [f["subject"] for f in quality.check(ds).findings if f["level"] == "warning"] == ["teensy_b"]
     assert row.jobs > 50 and row.offloaded == "no record" and row.video_MB > 0 and row.error_marks == row.jobs_not_ok
     empty = table[table.session.str.endswith("_empty")].iloc[0]
     assert empty.sensors == 0 and empty.quality == "not checked"

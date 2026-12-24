@@ -75,6 +75,7 @@ void Node::service() {
   }
   uint64_t now = hal_.micros64();
   if (run_ == R_ARMED && now >= startLocalUs_) beginRun();
+  collectPps();
   if (run_ == R_RUNNING) {
     logStreams();
     if (stopLocalUs_ && now >= stopLocalUs_) endRun();
@@ -84,6 +85,49 @@ void Node::service() {
     if (now - previewTouchUs_ > PREVIEW_STALE_US) endPreview();
   }
   serviceOutputs(now);
+}
+
+// ---- GPS PPS input ---------------------------------------------------------------------------------
+
+void Node::loadPps() {
+  int pin = -1;
+  const char *end = config_ + configLen_, *devices = jsonFind(config_, end, "devices");
+  const char *pos = devices, *key, *dev;
+  int keyLen;
+  while (devices && pin < 0 && jsonNext(pos, end, key, keyLen, dev)) {
+    char part[24] = "";
+    jsonGetStr(dev, end, "part", part, sizeof(part));
+    if (strcmp(part, "pps_input") == 0) pin = (int)jsonGetNum(jsonFind(dev, end, "pins"), end, "in", -1);
+  }
+  if (pin == ppsPin_) return;
+  ppsPin_ = pin;
+  ppsEdges_ = ppsRejected_ = 0;
+  ppsHeld_ = ppsNext_ = 0;
+  hal_.ppsBegin(pin);
+}
+
+void Node::collectPps() {
+  if (ppsPin_ < 0) return;
+  uint64_t t[PPS_KEEP];
+  int n = hal_.ppsTake(t, PPS_KEEP);
+  for (int i = 0; i < n; i++) {
+    uint64_t gap = ppsEdges_ ? t[i] - ppsLastUs_ : 0;
+    if (ppsEdges_ && gap < PPS_MIN_GAP_US) {
+      ppsRejected_++;
+      continue;
+    }
+    ppsEdges_++;
+    ppsLastUs_ = t[i];
+    ppsRecent_[ppsNext_] = t[i];
+    ppsNext_ = (ppsNext_ + 1) % PPS_KEEP;
+    if (ppsHeld_ < PPS_KEEP) ppsHeld_++;
+    if (run_ == R_RUNNING) {  // payload: the edge's number since the input was set up, and the time since the edge before
+      uint8_t pl[8];
+      put32(pl, ppsEdges_);
+      put32(pl + 4, gap > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)gap);
+      writeBlock(5, 0, t[i], 0, 0, pl, 8);
+    }
+  }
 }
 
 // ---- outputs: sync flash and lights ---------------------------------------------------------------
@@ -240,15 +284,20 @@ int Node::dispatch(uint8_t type, const uint8_t *p, int n, uint64_t tUs, uint8_t 
       return json("{\"name\":\"%s\",\"firmware\":\"%s\",\"board\":\"%s\",\"config_sha256\":null}", name, FIRMWARE,
                   hal_.board());
 
-    case M_STATUS:
+    case M_STATUS: {
+      uint64_t now = hal_.micros64();
+      char age[24] = "null";  // no PPS input configured, or no edge yet
+      if (ppsEdges_) snprintf(age, sizeof(age), "%llu", (unsigned long long)((now - ppsLastUs_) / 1000));
       return json("{\"state\":\"%s\",\"run_id\":%s%s%s,\"local_us\":%llu,\"storage_free\":%llu,"
                   "\"dropped_samples\":%lu,\"time_pairs\":%d,\"frame_errors\":%lu,\"io_errors\":%lu,"
-                  "\"start_unsynced\":%s,\"streams\":%d,\"resumes\":%lu,\"part\":%lu}",
+                  "\"start_unsynced\":%s,\"streams\":%d,\"resumes\":%lu,\"part\":%lu,"
+                  "\"pps_pin\":%d,\"pps_edges\":%lu,\"pps_age_ms\":%s,\"pps_rejected\":%lu}",
                   state(), runId_[0] ? "\"" : "", runId_[0] ? runId_ : "null", runId_[0] ? "\"" : "",
-                  (unsigned long long)hal_.micros64(), (unsigned long long)hal_.storageFree(),
+                  (unsigned long long)now, (unsigned long long)hal_.storageFree(),
                   (unsigned long)dropped_, pairCount_, (unsigned long)frameErrors_, (unsigned long)ioErrors_,
                   startUnsynced_ ? "true" : "false", hal_.streamCount(), (unsigned long)resumes_,
-                  (unsigned long)partIndex_);
+                  (unsigned long)partIndex_, ppsPin_, (unsigned long)ppsEdges_, age, (unsigned long)ppsRejected_);
+    }
 
     case M_TIME_SYNC:
       if (n >= 2) { latchId_ = get16(p); latchUs_ = tUs; latched_ = true; }
@@ -272,6 +321,11 @@ int Node::dispatch(uint8_t type, const uint8_t *p, int n, uint64_t tUs, uint8_t 
         o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "%s[%llu,%llu]", k == count ? "" : ",",
                       (unsigned long long)pr.localUs, (unsigned long long)pr.utcNs);
       }
+      o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "],\"pps\":[");
+      int edges = ppsHeld_ < 4 ? ppsHeld_ : 4;  // the latest PPS edges on the node clock, oldest first
+      for (int k = edges; k > 0; k--)
+        o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "%s%llu", k == edges ? "" : ",",
+                      (unsigned long long)ppsRecent_[(ppsNext_ - k + PPS_KEEP) % PPS_KEEP]);
       o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "]}");
       return o;
     }
@@ -472,6 +526,7 @@ void Node::loadConfig(const char *text, size_t n) {
   for (int i = 0; i < 32; i++) snprintf(configSha_ + 2 * i, 3, "%02x", digest[i]);
   hal_.applyConfig(config_, configLen_);
   loadOutputs();
+  loadPps();
   memset(peek_, 0, sizeof(peek_));
   liveReset();  // the stream table changed
 }

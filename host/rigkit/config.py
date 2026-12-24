@@ -186,6 +186,32 @@ def validate(cfg: dict, lib: Library) -> list[str]:
                     problems.append(f"bus '{bus_id}': {seen[sel]} and {d} are both the '{sel}' channel")
                 seen[sel] = d
 
+    # GPS PPS inputs: one per node; a named source must be a device with a PPS output; and the edge needs
+    # a common ground between the two ends, which the power section can show.
+    pps_seen: dict[str, str] = {}
+    for dev_id, dev in devices.items():
+        if dev.get("part") != "pps_input" or dev.get("node") not in nodes:
+            continue
+        node_id = dev["node"]
+        if node_id in pps_seen:
+            problems.append(f"node '{node_id}': {pps_seen[node_id]} and {dev_id} are both PPS inputs; a node records one")
+        pps_seen[node_id] = dev_id
+        source = dev.get("source")
+        if source is None:
+            continue
+        if source not in devices or "pps" not in lib.parts.get(devices[source].get("part"), {}).get("signals", {}):
+            problems.append(f"device '{dev_id}': source '{source}' is not a device with a PPS output")
+            continue
+        if cfg.get("power"):
+            from .power import ground_groups
+
+            there = device_node(cfg, source)
+            groups = [set(g["members"]) for g in ground_groups(cfg)]
+            mine, theirs = (next((g for g in groups if n in g), None) for n in (node_id, there))
+            if mine is not None and theirs is not None and mine is not theirs:
+                problems.append(f"device '{dev_id}': {node_id} and {there} (where {source} is) share no ground in the power "
+                                "section; the PPS edge needs one")
+
     # Pin conflicts: a pin may carry several claims only when they all belong to one shared bus.
     by_pin: dict[tuple, list[dict]] = {}
     for c in pin_claims(cfg, lib):

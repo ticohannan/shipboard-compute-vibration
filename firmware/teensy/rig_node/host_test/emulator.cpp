@@ -36,6 +36,30 @@ class HostHal : public Hal {
     double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
     return (uint64_t)(us * (1.0 + clockPpm * 1e-6)) + 5000000;  // pretend the board booted 5 s ago
   }
+  // A pretend GPS: with --pps 1, one edge at every whole second of this computer's clock, each appearing
+  // --pps-late-us after it; with --pps-bounce-us, a second edge that long after each one (noise).
+  bool ppsOn = false;
+  double ppsLateUs = 0, ppsBounceUs = 0;
+  int ppsPin = -1;
+  long long ppsSecond = 0;
+  void ppsBegin(int pin) override {
+    ppsPin = pin;
+    ppsSecond = (long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  }
+  int ppsTake(uint64_t *times, int max) override {
+    if (!ppsOn || ppsPin < 0) return 0;
+    double nowS = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+    uint64_t nowUs = micros64();
+    int n = 0;
+    while ((double)(ppsSecond + 1) + ppsLateUs * 1e-6 <= nowS && n + 1 < max) {
+      ppsSecond++;
+      double agoUs = (nowS - (double)ppsSecond - ppsLateUs * 1e-6) * 1e6 * (1.0 + clockPpm * 1e-6);
+      uint64_t edge = nowUs - (uint64_t)agoUs;
+      times[n++] = edge;
+      if (ppsBounceUs > 0) times[n++] = edge + (uint64_t)ppsBounceUs;
+    }
+    return n;
+  }
   uint64_t storageFree() override { return 32000000000ull; }
   const char *board() override { return "host emulator"; }
   void send(const uint8_t *d, size_t n) override { fwrite(d, 1, n, stdout); fflush(stdout); }
@@ -169,6 +193,9 @@ int main(int argc, char **argv) {
     else if (a == "--dir") hal.dir = argv[i + 1];
     else if (a == "--part-bytes") partBytes = (uint32_t)strtoul(argv[i + 1], nullptr, 10);
     else if (a == "--sync-us") syncUs = strtoull(argv[i + 1], nullptr, 10);
+    else if (a == "--pps") hal.ppsOn = atoi(argv[i + 1]) != 0;
+    else if (a == "--pps-late-us") hal.ppsLateUs = atof(argv[i + 1]);
+    else if (a == "--pps-bounce-us") hal.ppsBounceUs = atof(argv[i + 1]);
     else if (a == "--clock-ppm") hal.clockPpm = atof(argv[i + 1]);
   }
   static Node node(hal, (uint8_t)address, name.c_str());

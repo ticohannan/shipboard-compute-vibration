@@ -763,13 +763,45 @@
       "part": "led",
       "node": "teensy_b",
       "pins": {
-        "out": "3"
+        "out": "5"
       },
       "location": "inside the case, lighting the tags",
       "settings": {
         "role": "light"
       },
       "basis": "assumed: pin not chosen; the light needs a driver and its own supply (docs/bringup/leds-sync-and-light.md)"
+    },
+    "pps_a": {
+      "part": "pps_input",
+      "node": "teensy_a",
+      "pins": {
+        "in": "3"
+      },
+      "source": "gps",
+      "location": "from the GPS board at the Pi",
+      "basis": "assumed: the GPS's PPS output on pin 3, wired as in docs/bringup/pps-on-the-loggers.md"
+    },
+    "pps_b": {
+      "part": "pps_input",
+      "node": "teensy_b",
+      "pins": {
+        "in": "3"
+      },
+      "source": "gps",
+      "location": "from the GPS board at the Pi, over a spare pair of the bus cable",
+      "components": [
+        {
+          "type": "resistor",
+          "role": "series",
+          "value_ohm": 100,
+          "between": [
+            "GPS PPS",
+            "the long wire"
+          ],
+          "fitted": true
+        }
+      ],
+      "basis": "assumed: the GPS's PPS output on pin 3, wired as in docs/bringup/pps-on-the-loggers.md; 100 ohm in series at the GPS end against ringing on the long wire (assumed value)"
     }
   },
   "frames": {

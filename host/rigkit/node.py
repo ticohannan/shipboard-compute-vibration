@@ -40,6 +40,11 @@ class Node:
         self.config_sha = None
         self.dropped_samples = 0
         self.outputs: dict[str, dict] = {}     # LEDs on pins: sync flashes and lights (load_outputs)
+        # GPS PPS input (load_pps): edges counted, the latest kept for TIME_REPORT, those of a run for its file
+        self.pps_pin: int | None = None
+        self.pps_edges = self.pps_rejected = 0
+        self._pps_recent: list[int] = []
+        self.run_pps: list[tuple[int, int, int]] = []     # (node time, edge number, microseconds since the edge before)
         self.run_events: list[tuple[int, str]] = []   # (node time, text) for the run file, where a subclass keeps them
         self.resumes = 0          # how often the current run was taken up again after a restart
         self.part = 0             # number of the run's part file being written
@@ -209,9 +214,44 @@ class Node:
         return {"name": self.name, "firmware": self.firmware, "board": self.board, "config_sha256": self.config_sha}
 
     def status(self) -> dict:
-        return {"state": self.state, "run_id": self.run_id, "local_us": self.local_us(),
+        self.collect_pps()
+        now = self.local_us()
+        return {"state": self.state, "run_id": self.run_id, "local_us": now,
                 "storage_free": self.storage_free(), "dropped_samples": self.dropped_samples,
-                "time_pairs": len(self._pairs), "resumes": self.resumes, "part": self.part}
+                "time_pairs": len(self._pairs), "resumes": self.resumes, "part": self.part,
+                "pps_pin": -1 if self.pps_pin is None else self.pps_pin, "pps_edges": self.pps_edges,
+                "pps_age_ms": (now - self._pps_recent[-1]) // 1000 if self._pps_recent else None,
+                "pps_rejected": self.pps_rejected}
+
+    # ---- GPS PPS input: recorded, never used to set the clock ---------------------------------------
+    PPS_MIN_GAP_US = 150000      # an edge sooner than this after the last one is not recorded (assumed, as in the firmware)
+
+    def load_pps(self, devices: dict) -> None:
+        """Take the PPS input from the configuration's devices (part ``pps_input``, pin ``in``), as the firmware does."""
+        pin = next(((dev.get("pins") or {}).get("in") for dev in devices.values() if dev.get("part") == "pps_input"), None)
+        pin = int(pin) if pin is not None and str(pin).lstrip("-").isdigit() else pin
+        if pin != self.pps_pin:
+            self.pps_pin, self.pps_edges, self.pps_rejected, self._pps_recent = pin, 0, 0, []
+
+    def collect_pps(self) -> None:
+        """Board hook: hand any edges captured since the last call to ``pps_edge``. Nothing to collect here."""
+
+    def pps_edge(self, local_us: int) -> None:
+        """One rising PPS edge at node time ``local_us`` (called by whatever captures the edges)."""
+        if self.pps_pin is None:
+            return
+        gap = local_us - self._pps_recent[-1] if self._pps_recent else 0
+        if self._pps_recent and gap < self.PPS_MIN_GAP_US:
+            self.pps_rejected += 1
+            return
+        self.pps_edges += 1
+        self._pps_recent = (self._pps_recent + [int(local_us)])[-8:]
+        if self.state == "running":
+            self.log_pps(int(local_us), self.pps_edges, int(gap))
+
+    def log_pps(self, local_us: int, number: int, gap_us: int) -> None:
+        """Put a PPS edge into the run file. Here it is kept for the subclass that writes the file."""
+        self.run_pps.append((local_us, number, gap_us))
 
     MAX_RESUMES = 50
 
@@ -291,7 +331,8 @@ class Node:
                 self.on_time_pair(local, utc_ns, sync_id)
             return None, b""
         if mtype == Msg.TIME_REPORT:
-            return self._json({"pairs": self._pairs[-8:]})
+            self.collect_pps()
+            return self._json({"pairs": self._pairs[-8:], "pps": self._pps_recent[-4:]})
         if mtype == Msg.CONFIG_PUT:
             (offset,) = struct.unpack("<I", payload[:4])
             if offset == 0:
@@ -308,6 +349,7 @@ class Node:
             self.file_write("node.json", bytes(self.config_text))
             try:
                 self.load_outputs(json.loads(bytes(self.config_text)).get("devices", {}))
+                self.load_pps(json.loads(bytes(self.config_text)).get("devices", {}))
             except ValueError:
                 pass
             return Status.OK, b""
@@ -329,9 +371,10 @@ class Node:
             if self.state != "idle":
                 return Status.BUSY, b"already armed or running"
             args = json.loads(payload)
+            self.collect_pps()              # edges from before the run are counted, not recorded
             self.run_id, self.start_utc_ns = args["run_id"], args.get("start_utc_ns", 0)
             self.resumes = self.part = 0
-            self.run_events = []
+            self.run_events, self.run_pps = [], []
             for out in self.outputs.values():
                 out["flashes"] = 0
             if args.get("resume", 1):       # the marker that lets a restarted node take the run up again

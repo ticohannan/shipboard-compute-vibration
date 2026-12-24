@@ -60,4 +60,6 @@ Run `firmware/teensy/gps_raw_check/` with the same wiring. It listens at 9600, 3
 
 Results are kept in the project's private records, not in this guide. Note the date, antenna and its position, time to first fix, `sats`, and `ppm` and `jitter_us` after 10 minutes with a fix.
 
+The orchestration firmware `rig_node` records every PPS edge during a run and builds the loggers' clock from them: [pps-on-the-loggers.md](pps-on-the-loggers.md).
+
 Prepared with assistance from AI.

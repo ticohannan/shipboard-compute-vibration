@@ -320,3 +320,30 @@ def test_node_time_rows_follow_marks_and_notice_a_wrong_clock(practice, cfg, lib
     stale = heartbeat.node_time_link(rig.bus, "teensy_a", rig.addresses["teensy_a"], max_mark_age_s=0.3, lost_after=1)
     time.sleep(0.5)
     assert stale.poll_once()["state"] == "lost" and "not being timed" in stale.snapshot()["detail"]
+
+
+def test_pps_rows_count_edges_and_say_why_when_they_stop(practice, cfg, lib):
+    board, rig = practice.board, practice.rig
+    assert [n for n in board.sources if n.startswith("pps: ")] == ["pps: teensy_a", "pps: teensy_b"]     # the Pi has no PPS input
+    link = board.sources["pps: teensy_a"]
+    assert wait_for(lambda: link.poll_once()["state"] == "ok", 4.0), link.snapshot()
+    time.sleep(1.2)
+    link.poll_once()
+    snap = link.snapshot()
+    assert snap["state"] == "ok" and "edges, the last" in snap["detail"] and "against the PPS seconds" in snap["detail"]
+    assert link.last["pps_edges"] >= 2 and link.last["edge_age_ms"] < 1100 and abs(link.last["mark_offset_us"]) < 20000
+    assert abs(link.last["edges_per_s"] - 1.0) < 0.2 and (practice.folder / "pps_teensy_a.jsonl").exists()
+    # Time marks that are far from the PPS seconds: the row says so (here the limit is put below this computer's own jitter).
+    strict = heartbeat.node_pps_link(rig.bus, "teensy_a", rig.addresses["teensy_a"], limit_us=-1.0)
+    assert strict.poll_once()["state"] == "marks off"
+    # The pulse stops (GPS without a fix, wire off): lost, with the reason.
+    node = next(n for n in rig.bus.transport.nodes if n.name == "teensy_a")
+    node.collect_pps()
+    node.faults["no_pps"] = True
+    gone = heartbeat.node_pps_link(rig.bus, "teensy_a", rig.addresses["teensy_a"], max_edge_age_s=0.3, lost_after=1)
+    time.sleep(1.4)
+    assert gone.poll_once()["state"] == "lost" and "no PPS edge for" in gone.snapshot()["detail"]
+    # A node without a PPS input in its configuration.
+    none = heartbeat.node_pps_link(rig.bus, "pi", rig.addresses["pi"], lost_after=1)
+    assert none.poll_once()["state"] == "lost" and "no PPS input" in none.snapshot()["detail"]
+

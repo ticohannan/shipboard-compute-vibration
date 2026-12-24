@@ -105,5 +105,15 @@
     "stream": {"rate_hz": 0, "bytes_per_sample": 0, "channels": [], "enabled": false},
     "settings": {"role": {"options": ["sync", "light"], "default": "sync"}, "flash_ms": {"default": 100}, "flash_period_s": {"default": 10}, "active_low": {"default": false}},
     "source": "docs/bringup/leds-sync-and-light.md"
+  },
+  "pps_input": {
+    "name": "GPS PPS input (edge time recorded)",
+    "kind": "timing",
+    "bus_types": [],
+    "signals": {"in": {"needs": "digital", "device_pin": "the GPS board's PPS output, 3.3 V"}},
+    "power": {"GND": ["the GPS board's ground"]},
+    "stream": {"rate_hz": 1, "bytes_per_sample": 36, "channels": [], "enabled": false},
+    "settings": {},
+    "source": "docs/bringup/pps-on-the-loggers.md"
   }
 }

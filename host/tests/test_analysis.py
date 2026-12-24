@@ -226,8 +226,10 @@ def test_windows_near_power_events_are_flagged_and_split(made):
     mixed = notes.assign(source=["operator", "operator", "operator"])
     mixed.loc[len(mixed)] = [mixed.utc.iloc[0], "Kernel-Power: restarted without a clean shutdown", "windows"]
     assert len(analysis.event_times(mixed)) == 1 and len(analysis.event_times(mixed, source=None)) == 2
-    near = analysis.flag_windows(joined, times, before_s=2.0, after_s=6.0)
-    assert list(near.t_s[near.near_event]) == [8.0, 12.0]              # the stretch 8 s to 16 s touches two windows
+    # The stretch 8.1 s to 15.9 s touches two windows. Its ends are kept off the window edges at 8 s and 16 s,
+    # because window starts come from the loggers' time stamps and sit some microseconds off the round figures.
+    near = analysis.flag_windows(joined, times, before_s=1.9, after_s=5.9)
+    assert list(near.t_s[near.near_event].round(3)) == [8.0, 12.0]
     split = analysis.split_by_flag(near)
     assert split["flagged"]["windows"] == 2 and split["other"]["windows"] == len(levels) - 2
     assert split["flagged"]["jobs"] + split["other"]["jobs"] == truth["jobs"]

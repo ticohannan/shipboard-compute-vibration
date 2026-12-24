@@ -82,7 +82,7 @@ def test_config_push_is_confirmed_by_hash(cfg, lib):
     assert rig.node_config_hash("teensy_b") == sha
     view = node_view(cfg, "teensy_b")
     assert set(view["devices"]) == {"imu_0", "imu_1", "imu_2", "mic_left", "mic_right", "ct_test_pc", "sync_led_b",
-                                    "case_light_1", "case_light_2"}
+                                    "case_light_1", "case_light_2", "pps_b"}
 
 
 def test_time_fit_recovers_rate_error():

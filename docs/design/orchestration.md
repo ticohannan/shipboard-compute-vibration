@@ -61,7 +61,7 @@ Who talks to whom:
 host/
   rigkit/                 reusable package
     library/boards/*.json   Teensy 4.1, Raspberry Pi 5, generic PC
-    library/parts/*.json    IIS3DWB, LSM6DSV16X, ADXL375, ICS-43434, DS18B20, CR4110, GPS, USB camera, LED
+    library/parts/*.json    IIS3DWB, LSM6DSV16X, ADXL375, ICS-43434, DS18B20, CR4110, GPS, USB camera, LED, PPS input
     library.py              loads board and part definitions (a project can add folders)
     config.py               load, save, hash, validate, edit, diff, wiring list
     diagram.py              overview drawing, pin maps, wiring table
@@ -76,7 +76,7 @@ host/
     capture.py              short capture file format
     runfile.py              run file format: writer and reader
     storage.py              data rates, storage check, download time
-    timesync.py             NTP query, clock fit, chrony and Windows time setup text
+    timesync.py             NTP query, clock from time marks and from PPS edges, chrony and Windows time setup text
     signals.py              calibration and quick-look calculations
     serialcsv.py            reads the text the bring-up sketches print over USB
     onewire.py              DS18B20 through the Linux 1-Wire driver
@@ -121,7 +121,7 @@ host/
     configs/bench_example.json
   pi/                       service entry point, systemd unit, setup notes
   testpc/                   agent entry point, setup notes
-  tests/                    unit and integration tests (166 tests)
+  tests/                    unit and integration tests (187 tests)
 firmware/teensy/rig_node/   logger firmware, version 1
     rk_core.h               checksums, SHA-256, COBS frames, JSON reader (no hardware calls)
     rk_node.h, rk_node.cpp  the node: messages, time marks, configuration, captures, run files (no hardware calls)
@@ -180,6 +180,7 @@ Points of the design:
 - no pin has two users, except several devices on one shared bus. Port overlaps are found this way: moving an IIS3DWB to `SPI1` on Teensy A is refused because its MISO is pin 1, which the RS485 transceiver uses as `Serial1` TX;
 - every used pin is on the board's header;
 - RS485 addresses are unique and exactly two stations have termination on, or none when the link is marked `"terminated": false` (a short line run without it on purpose); LAN addresses are unique.
+- a node has at most one PPS input; the source it names is a device with a PPS output; and with a `power` section, the node shares a ground with the node that device is on (the edge needs a common reference);
 - in a `power` section: every load's source exists, no fuse is below its load's peak current, and no source is loaded above its rating.
 
 `rigkit.power` works on the same section without hardware: `budget` adds up each source's loads, `ground_groups` lists which grounds are joined and whether each group reaches earth, `ground_loops` names every connection that closes a ring, and `open_grounds` lists the connections that must stay open, marking those whose closing would make a loop. `report_text` prints all of it. Rules and a bench test: [../bringup/power-grounding-rs485.md](../bringup/power-grounding-rs485.md).
@@ -225,10 +226,10 @@ COBS( dst | src | seq | type | payload 0..1024 bytes | CRC16 low | CRC16 high ) 
 | --- | --- | --- | --- |
 | 0x01 | PING | Any bytes | The same bytes (link and throughput test) |
 | 0x02 | IDENT | | Name, firmware, board, stored configuration hash |
-| 0x03 | STATUS | | State, run id, local clock, free storage, dropped samples, part file number, restarts during this run |
+| 0x03 | STATUS | | State, run id, local clock, free storage, dropped samples, part file number, restarts during this run; the PPS input's pin, edges counted, age of the last edge and edges rejected |
 | 0x04 | TIME_SYNC | Broadcast: sync number | None; each node latches its clock |
 | 0x05 | TIME_FOLLOWUP | Broadcast: sync number, UTC of that sync | None; each node stores the pair |
-| 0x06 | TIME_REPORT | | Recent (local time, UTC) pairs |
+| 0x06 | TIME_REPORT | | Recent (local time, UTC) pairs, and the node clock at the latest PPS edges |
 | 0x10 | CONFIG_PUT | Offset and a piece of the node's configuration | |
 | 0x11 | CONFIG_COMMIT | SHA-256 of the whole text | OK only if the node's copy has that hash |
 | 0x12 | CONFIG_HASH | | Hash of the stored configuration |
@@ -250,6 +251,7 @@ COBS( dst | src | seq | type | payload 0..1024 bytes | CRC16 low | CRC16 high ) 
 - ARM puts a node in state `armed`; it switches to `running` when its own clock reaches the start time, which it places with its time marks. With no time marks it starts at once and reports `start_unsynced`.
 - With `resume` a node writes a small marker file (`run.state`: run id, restart count) when it is armed and deletes it on STOP. A node that finds the marker when it starts was cut off while recording: it goes on with the same run in the next free part file, reports `resumes` in STATUS and writes an event block saying so. After 50 restarts (*assumed*) it stops trying. Section 11 has what is lost.
 - OUTPUT drives an LED on a pin (a device of part `led`; at most four per node) and works in every state. Role `light` is switched or dimmed. Role `sync` is flashed: the node reads its clock, switches the pin, and during a run writes an event block with that instant, the LED's name and the flash's number. During a run a sync LED also flashes by itself every `flash_period_s` (default 10 s, *assumed*), with up to 0.1 s added to each period so that the flashes do not keep step with a camera's frames, and starting part of a period in, at a place that differs between nodes. A light changed during a run is written into the run file too.
+- A node with a device of part `pps_input` stamps every rising edge on that pin with its clock, in an interrupt of its own on the Teensy. STATUS reports `pps_pin` (-1 without an input), `pps_edges` since the input was set up, `pps_age_ms` (null before the first edge) and `pps_rejected`: an edge sooner than 150 ms after the one before is counted there and not recorded (*assumed* guard, longer than the GPS's pulse, against ringing on its falling edge). TIME_REPORT gives the latest four edges as `pps`. During a run every edge goes into the run file as a block of type 5. No edge changes the node's clock (section 8).
 - FILE_INFO gives no CRC-32 for files over 8 MB (summing them on the node would take too long); frames and run-file blocks carry their own checks.
 - The self-test `bus_speed` runs each stream alone for half a second and reports the samples per second that arrive.
 - CAPTURE, SELFTEST and FILE_DELETE are refused with `busy` during a run.
@@ -352,34 +354,49 @@ Tested with a bus master, a listening station and a simulated logger on a preten
 | --- | --- | --- |
 | Pi | GPS time of day and PPS edge, through gpsd and chrony | Reference for everything else |
 | Test PC, laptop | NTP from the Pi over the LAN (Windows time service) | Timestamps in load results, Windows events, session log |
-| Teensy A and B | Time marks from the Pi on RS485 | Timestamps of every data block |
+| Teensy A and B | Not disciplined: time marks from the Pi on RS485 and the GPS's PPS edges are recorded beside it | Timestamps of every data block |
 
 **RS485 time marks.** Every second (*assumed* period) the Pi broadcasts TIME_SYNC and then TIME_FOLLOWUP with the UTC time of that sync. Each node notes its own microsecond clock when the sync frame ends and keeps the pair. It does not set its clock: the pairs go into the run file, and a straight-line fit through them converts node time to UTC and gives the node clock's rate error (`timesync.fit_clock`, `Run.clock_fit`). In the unit test a clock running 35 ppm fast with ±20 µs of receive jitter is recovered to within 0.5 ppm and 25 µs (*simulated*).
 
 How each side takes its timestamp in version 1:
 
-- The Pi reads its system clock just before writing the sync frame and adds the frame's length on the line (10 bytes, 0.87 ms at 115,200 baud, *calculated*). The delay between reading the clock and the first bit leaving is not known and varies with Linux scheduling: *assumed* 0.1 to 1 ms, to be measured against a PPS wire.
+- The Pi reads its system clock just before writing the sync frame and adds the frame's length on the line (10 bytes, 0.87 ms at 115,200 baud, *calculated*). The delay between reading the clock and the first bit leaving is not known and varies with Linux scheduling: *assumed* 0.1 to 1 ms, to be measured against the PPS edges (below).
 - The Teensy collects bus bytes in a timer interrupt every 200 µs and stamps a frame when its last byte is collected, so its stamp is up to 200 µs late (*calculated* from the timer period). Handling the frame later, for example after a slow card write, does not move the stamp.
 
-Both errors only ever make a stamp late, and the fit averages over many marks. Whether that is good enough is a measurement to make: feed the GPS PPS to a Teensy pin as well (`gps_bringup` already times a PPS edge) and compare.
+Both errors only ever make a stamp late, and the fit averages over many marks, so their mean stays in the result as an offset.
+
+**PPS edges on the loggers.** The GPS's pulse per second is wired to a pin of each logger as well as to the Pi (a device of part `pps_input`; wiring and bench checks in `docs/bringup/pps-on-the-loggers.md`). The logger stamps each rising edge with its microsecond clock and writes it into the run file. An edge falls on a whole UTC second but carries no number, so the reader combines the two records (`timesync.fit_clock_pps`):
+
+1. each edge gets its second from the nearest time mark, which for that only has to be right within half a second;
+2. an edge more than 200 µs off the trend of its neighbours (*assumed* limit) is left out, as is the worse of two edges that claim one second;
+3. the clock is the line from each edge to the next, so it follows an oscillator that drifts; seconds without an edge are bridged by the line between their neighbours, and before the first and after the last edge the clock goes on at the rate the time marks give;
+4. every time mark inside the edges' span is compared with that clock: the median of (UTC the mark claims − UTC at its node time) is the marks' offset, negative when marks are late, and the standard deviation their jitter.
+
+`timesync.best_clock` uses the edges where at least three usable ones exist and the straight line through the marks otherwise; `Run.clock_fit`, `Dataset` and the replay take whichever it gives, and `source` in the result (`pps` or `marks`) says which. `Run.clock_fit(use_pps=False)` reads a file from its marks alone for comparison. The result also holds the edges used and rejected, the seconds without an edge, the edges' scatter about their neighbours' trend, and how far the edges stray from one straight line (`wander_rms_us`: the error a single line would have made).
+
+With the made-up session's values (*simulated*: marks 350 µs late plus up to 200 µs of stamping, a clock wandering 150 µs off a constant rate, 1 µs of capture jitter) the clock from the edges is right within 3 µs rms and the line through the marks is off by 450 µs on average; the offset is recovered within 30 µs and the jitter within 8 µs. On the Teensy the edge's interrupt has priority over the sampling and bus timers; its latency with all sensors running is not measured.
+
+What the edges do not give: the whole second (a bus master whose clock is seconds off misnumbers every edge alike, which the `time:` rows show), and the time of anything the Pi or the laptop stamps itself. The marks' offset with the Pi as master is the measure of how far the Pi's stamps are from the loggers' PPS-based times.
 
 Why a fit and not a clock set: each IIS3DWB runs on its own sample clock, accurate to ±1 % typical (*documented*, datasheet DS12569 Rev 8 in `datasheets/iis3dwb/`), about 36 s over an hour (*calculated*). Sample counts alone cannot place data in time; each block of samples carries a node timestamp, and the node clock needs the UTC fit.
 
 **NTP.** `timesync.chrony_conf` produces the chrony settings for the Pi (PPS locked to the GPS time of day, serving the LAN, falling back to its own clock when GPS is lost). `timesync.windows_ntp_client_commands` produces the commands that point a Windows 10 or 11 computer at the Pi with a 64 s poll (*assumed* interval). Neither has been run on the hardware. `timesync.sntp_query` measures the offset between the laptop and the Pi from the notebook, and the Pi's self-tests `pps`, `gps` and `chrony` report edges counted, fix and satellites, and chrony's reference, stratum and offset.
 
-**The loggers' clocks are not set; their time is recorded.** A Teensy's microsecond clock runs free from power-up. What ties it to GPS time is the list of pairs (own clock at a time mark, UTC of that mark). This is deliberate: stepping or steering a clock in the middle of a recording would put a jump or a bend into the sample times, while pairs leave the raw clock untouched and let the conversion be redone, or improved, afterwards. Every recorded sample is placed in UTC from the pairs of its own run.
+**The loggers' clocks are not set; their time is recorded.** A Teensy's microsecond clock runs free from power-up. What ties it to GPS time is the list of pairs (own clock at a time mark, UTC of that mark) and, where the PPS wire is fitted, the list of its own clock at every PPS edge. This is deliberate: stepping or steering a clock in the middle of a recording would put a jump or a bend into the sample times, while pairs leave the raw clock untouched and let the conversion be redone, or improved, afterwards. Every recorded sample is placed in UTC from the pairs of its own run.
 
 **Where time is recorded.**
 
 | Where | What it holds |
 | --- | --- |
-| Run file of every node (Teensy A, Teensy B, Pi), on its own storage | Header: `start_utc_ns` (the agreed start), `start_local_us`, and `start_unsynced` when the run began before any time mark arrived. One time-pair block per time mark for the whole run: the node clock at the mark and the mark's UTC. Every sample block: the node clock of its first sample. `Run.clock_fit()` fits the pairs, `Run.frame()` returns samples with a `utc` column |
-| Node STATUS, logged by the Pi every 10 s in `status.jsonl` | `time_pairs`, the node clock, `start_unsynced` |
-| Laptop, session folder | `time_<node>.jsonl`: every 5 s the latest pair of each node, the age of its latest time mark, the UTC the node holds against the laptop clock, the node clock's rate error and the fit residual. `links_at_start.csv` and `links_at_stop.csv`: the whole link-status board when the run is armed and stopped. `log.jsonl`: every change of state, the arm time, the stop |
+| Run file of every node (Teensy A, Teensy B, Pi), on its own storage | Header: `start_utc_ns` (the agreed start), `start_local_us`, and `start_unsynced` when the run began before any time mark arrived. One time-pair block per time mark for the whole run: the node clock at the mark and the mark's UTC. One PPS block per edge on a node with a PPS input: the node clock at the edge. Every sample block: the node clock of its first sample. `Run.clock_fit()` builds the clock from them, `Run.frame()` returns samples with a `utc` column |
+| Node STATUS, logged by the Pi every 10 s in `status.jsonl` | `time_pairs`, the node clock, `start_unsynced`, `pps_edges`, `pps_age_ms`, `pps_rejected` |
+| Laptop, session folder | `time_<node>.jsonl`: every 5 s the latest pair of each node, the age of its latest time mark, the UTC the node holds against the laptop clock, the node clock's rate error and the fit residual. `pps_<node>.jsonl`: every 5 s the edges counted, the age of the last edge and the time marks' offset from the PPS seconds. `links_at_start.csv` and `links_at_stop.csv`: the whole link-status board when the run is armed and stopped. `log.jsonl`: every change of state, the arm time, the stop |
 | Test PC | UTC from its own clock (NTP from the Pi) in every job line, event and heartbeat line; the clock's difference to the Pi's in the laptop's `heartbeat_testpc.jsonl` |
 | Capture files (short checks, not runs) | Node clock of the first sample only; no UTC |
 
-**Live check of each logger's time** (`heartbeat.node_time_link`, rows `time: <node>` on the board). Every 5 s (*assumed*) the laptop asks a node for its STATUS and its latest pairs, converts the node's clock "now" to UTC with the latest pair, and compares it with its own clock at the middle of the STATUS exchange. The row is lost when the node does not answer, holds no pair, or its latest time mark is older than 5 s (*assumed*): the node is then not being timed, whoever should be master. It is `time off` when the difference exceeds 50 ms plus the uncertainty (*assumed* limit). The uncertainty is half the round trip of the exchange, about 10 ms through the door and the serial line at 115,200 baud (*calculated*: a STATUS answer of about 200 bytes takes 17 ms on the line; USB delay comes on top), so this row is a watchman like the time check of section 7.5. How well the recorded pairs place the samples is the fit residual, which the row also shows, and the measurement against a PPS wire described above.
+**Live check of each logger's time** (`heartbeat.node_time_link`, rows `time: <node>` on the board). Every 5 s (*assumed*) the laptop asks a node for its STATUS and its latest pairs, converts the node's clock "now" to UTC with the latest pair, and compares it with its own clock at the middle of the STATUS exchange. The row is lost when the node does not answer, holds no pair, or its latest time mark is older than 5 s (*assumed*): the node is then not being timed, whoever should be master. It is `time off` when the difference exceeds 50 ms plus the uncertainty (*assumed* limit). The uncertainty is half the round trip of the exchange, about 10 ms through the door and the serial line at 115,200 baud (*calculated*: a STATUS answer of about 200 bytes takes 17 ms on the line; USB delay comes on top), so this row is a watchman like the time check of section 7.5. How well the recorded pairs place the samples is the fit residual, which the row also shows, and the measurement against the PPS edges described above.
+
+**Live check of each logger's PPS input** (`heartbeat.node_pps_link`, rows `pps: <node>` for the nodes with a PPS input). Every 5 s (*assumed*) the laptop reads the edge count and the age of the last edge from STATUS and the latest edges and pairs from TIME_REPORT, and works out the marks' offset from the PPS seconds (`timesync.live_mark_offset_us`; from at most four edges, so a coarser figure than the one from a whole run). The row is lost, with the reason, when the node holds no PPS input, has seen no edge, or its last edge is older than 2.5 s (*assumed*): no fix, or the wire is off. It is `noisy` when edges were rejected since the last poll, `wrong rate` when the edges since the last poll are not one a second, and `marks off` when the offset is beyond 2 ms (*assumed*: twice the largest send delay assumed).
 
 **Who sends the time marks.** The Pi when it is master. When the laptop is master (bench), the laptop sends them every second from its own clock, so bench recordings carry UTC too, as good as the laptop's clock: close to GPS time while the laptop follows the Pi by NTP (*assumed*; the NTP query of the notebook gives the figure), otherwise whatever Windows has. The run file does not yet say which computer sent the marks; the role in force is in the session log.
 
@@ -442,13 +459,14 @@ block         "BK" | type | stream | payload length | node time (µs) | sequence
 | 2 time pair | UTC of one time mark; the block's node time is the node clock at that mark |
 | 3 event | Text: on the Pi the GPS sentences, on any node an error such as a stream that did not start |
 | 4 end | Totals: blocks, samples per stream, dropped samples, whether this is the last part |
+| 5 PPS edge | The block's node time is the node clock at a rising edge of the GPS's pulse per second; the payload is the edge's number since the input was set up and the microseconds since the edge before (0 for the first). 36 bytes per edge with its header and check sum (*calculated*), 0.13 MB per hour |
 
 Properties that matter in the field:
 
 - **Cut short is still readable.** Every block checks itself, so after a power loss the reader returns everything up to the last complete block and says the file was cut short. A damaged block is skipped and the reader finds the next one.
 - **Lost data is visible.** A gap in a stream's sequence numbers, or flag bit 0 on a block (the sensor's FIFO or the node's buffer overflowed before it), marks where samples are missing; flag bit 1 marks a failed sensor read.
 - **Real sample rates.** `Run.sample_times_us` spreads a block's samples up to the next block's timestamp, so each sensor's actual rate is used and `Run.summary` reports it.
-- **After a restart.** A part recorded after the node restarted during a run says so in its header (`resumed`: 1, 2, ...). Its node clock began again at zero, so the reader ties each such stretch to UTC through its own time marks; a stretch that got fewer than two marks is placed right after the one before it and reported as a guess.
+- **After a restart.** A part recorded after the node restarted during a run says so in its header (`resumed`: 1, 2, ...). Its node clock began again at zero, so the reader ties each such stretch to UTC through its own time marks and PPS edges; a stretch that got fewer than two marks is placed right after the one before it and reported as a guess.
 - **Parts.** A node closes the file at 1 GiB and continues in `run_<id>_p001.rkr` and so on, which keeps every file below the 4 GB limit of FAT32 and inside the 32-bit offsets of FILE_READ. Sequence numbers run on across parts.
 - `Run.frame(device)` returns samples in physical units with node time and UTC.
 
@@ -695,7 +713,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 
 **Two disks, and a name.** Before anything is erased a person certifies the copies: `offload.certify(folder, who)` reads every copy again and records the name and time only if every file has sound copies on at least two disks (the laptop and an external drive). Disks are told apart by volume, so two partitions of one drive look like two disks and a synced folder looks like the disk it is kept on: that the places are separate is what the name stands for. `erase_verified` deletes from a logger only files that have two sound copies on two disks at that moment and were certified since they were copied, and only with `confirm="ERASE"`; otherwise it lists what it would delete and why not.
 
-**Quality check.** `quality.check(folder)` gives a verdict (pass, pass with warnings, fail) and its reasons. Per sensor: share of the session covered; gaps from block numbering, the loggers' lost-sample flags and time jumps, with the time lost; the rate the sensor ran at against its nominal rate; samples at the end of the range; stretches where a channel does not change; isolated spikes (one sample far out between two at the usual level, so that a real shock is not counted); for accelerometers whether the mean comes to 1 g. Per logger: files whole or cut short, and the scatter of its time marks about the clock fit. Also camera frame gaps, the test PC's job outcomes and the session's error marks. The block and clock checks cover the whole record; the sample checks look at stretches spread over it unless `thorough=True`. The limits are this project's own starting values (`quality.LIMITS`, *assumed*); there are no requirements from outside. They are set per call or as `experiment.quality_limits` in the configuration. `save()` writes `quality.json` and `quality.html`.
+**Quality check.** `quality.check(folder)` gives a verdict (pass, pass with warnings, fail) and its reasons. Per sensor: share of the session covered; gaps from block numbering, the loggers' lost-sample flags and time jumps, with the time lost; the rate the sensor ran at against its nominal rate; samples at the end of the range; stretches where a channel does not change; isolated spikes (one sample far out between two at the usual level, so that a real shock is not counted); for accelerometers whether the mean comes to 1 g. Per logger: files whole or cut short, where its clock comes from (PPS edges or time marks) and the scatter of those about the clock; with PPS edges also the seconds without a usable edge, the edges that were not PPS edges, and the time marks' offset from the PPS seconds, with a warning beyond 2 ms (*assumed*); a warning too when the configuration has a PPS input for the logger and the record holds no edges. Also camera frame gaps, the test PC's job outcomes and the session's error marks. The block and clock checks cover the whole record; the sample checks look at stretches spread over it unless `thorough=True`. The limits are this project's own starting values (`quality.LIMITS`, *assumed*); there are no requirements from outside. They are set per call or as `experiment.quality_limits` in the configuration. `save()` writes `quality.json` and `quality.html`.
 
 **Sync check.** `synccheck.tap_alignment`: knocks on the structure as each accelerometer and IMU timed them, with each sensor's and each logger's offset from the others. `synccheck.flash_alignment`: the same for a lamp coming on in view of the cameras. The offsets hold, besides clock error, the knock's travel through the structure, each sensor's own delay and one sample of the slowest sensor; camera times are arrival times at the computer.
 
@@ -797,6 +815,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Camera feed and recording with read-time stamps | Version 1 | Synthetic frames | No |
 | Reduced live signal and preview (section 13.1) | Version 1, in firmware and Python node | 12 tests on both | No |
 | Power section: budget, ground groups and loops, open connections | Version 1 | 8 tests on the example configuration; notebook section 3.6 | No rig wired to such a plan yet |
+| PPS edges on the loggers: capture, run file block, clock from the edges, time marks measured against them, board row | Version 1, in firmware and Python node | 12 tests: the same checks on the firmware's node code and on the Python node with a pretend GPS, edges that come too soon, known clock errors in made-up data and in the practice session, the configuration checks, the board row | No: interrupt latency, the edge on a long wire and the Pi's send delay are not measured |
 | Faster bulk path for Teensy data | No | | |
 
 The checks for the first runs on hardware, stage by stage, are in [../bringup/orchestration-first-runs.md](../bringup/orchestration-first-runs.md). The checklist for starting the whole chain on board is [../bringup/vessel-startup-checklist.md](../bringup/vessel-startup-checklist.md). Next steps, in order: bench bring-up of `rig_node` on one Teensy with the laptop as bus master; the Pi service on the Pi with GPS; the agent on the test PC with a reference pass and a diagnostics snapshot; a full dry run on the bench.
@@ -823,7 +842,7 @@ The checks for the first runs on hardware, stage by stage, are in [../bringup/or
 18. Heading: will a log or an instrument file be available after a trial? Until then it is typed into the condition log.
 19. Attitude for gravity removal: the IMUs give rates and accelerations; is a fused roll and pitch wanted in the firmware, or computed afterwards?
 20. Sync LEDs: which pin on each logger, which LED, and where in each camera's view? The example assumes pin 2 on Teensy A and pin 4 on Teensy B.
-21. Lights in the case: which light, at what current and from which supply? That decides the driver; the example assumes two switched outputs on Teensy B, pins 2 and 3.
+21. Lights in the case: which light, at what current and from which supply? That decides the driver; the example assumes two switched outputs on Teensy B, pins 2 and 5.
 22. A third copy in a folder that a cloud service keeps in step: is the uplink at the place of the trial fast enough for the data rates of section 9.1, or only for the small files?
 23. Swing arm: servo model (180° or 270° travel), arm length to the sensor, shaft vertical or horizontal, and which sensors ride on it together.
 24. Vibration at machinery frequencies: with no shaker, what is the reference for the sensors' scale above a few hertz beyond their data sheets?

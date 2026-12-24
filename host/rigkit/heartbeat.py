@@ -514,6 +514,66 @@ def node_time_link(bus, node: str, address: int, log_path=None, period_s: float 
     return link
 
 
+def node_pps_link(bus, node: str, address: int, log_path=None, period_s: float = 5.0, max_edge_age_s: float = 2.5,
+                  limit_us: float = 2000.0, clock=time.time_ns, **kwargs) -> Poller:
+    """Poller that follows one logger node's GPS PPS input: are edges arriving once a second, and how far
+    are the bus master's time marks from the edges' whole seconds.
+
+    STATUS gives the edge count, the age of the last edge and the count of rejected (too early) edges;
+    TIME_REPORT the latest edges and time marks, from which ``timesync.live_mark_offset_us`` measures the
+    marks against the PPS seconds. State: ``ok``; ``marks off`` when that offset is beyond ``limit_us``
+    (assumed: twice the largest send delay assumed); ``noisy`` when edges were rejected since the last
+    poll; ``wrong rate`` when the edges since the last poll are not one a second; lost when the node does
+    not answer, has no PPS input, or its last edge is older than ``max_edge_age_s``.
+    """
+    from .timesync import live_mark_offset_us
+
+    before: dict = {}
+
+    def poll() -> dict:
+        status = bus.request_json(address, Msg.STATUS)
+        if "pps_edges" not in status:
+            raise IOError("the node does not report a PPS input (firmware older than this program?)")
+        if status.get("pps_pin", -1) in (-1, None):
+            raise IOError("the configuration the node holds has no PPS input: push the configuration")
+        if status.get("pps_age_ms") is None:
+            raise IOError("no PPS edge since the node started: check the wire from the GPS and that the GPS has a fix")
+        age = status["pps_age_ms"] / 1000.0
+        if age > max_edge_age_s:
+            raise IOError(f"no PPS edge for {age:.0f} s: the GPS lost its fix, or the wire is off")
+        report = bus.request_json(address, Msg.TIME_REPORT)
+        offset = live_mark_offset_us([tuple(p) for p in report.get("pairs", [])], report.get("pps", []))
+        rate = None
+        if before and status["local_us"] > before["local_us"]:
+            rate = (status["pps_edges"] - before["edges"]) / ((status["local_us"] - before["local_us"]) / 1e6)
+        new_rejects = status.get("pps_rejected", 0) - before.get("rejected", status.get("pps_rejected", 0))
+        before.update({"local_us": status["local_us"], "edges": status["pps_edges"], "rejected": status.get("pps_rejected", 0)})
+        return {"pps_edges": status["pps_edges"], "edge_age_ms": status["pps_age_ms"], "pps_rejected": status.get("pps_rejected", 0),
+                "new_rejects": new_rejects, "edges_per_s": None if rate is None else round(rate, 3),
+                "mark_offset_us": None if offset is None else round(offset, 1), "node_state": status.get("state")}
+
+    def describe(r: dict) -> str:
+        text = f"{r['pps_edges']} edges, the last {r['edge_age_ms']} ms ago"
+        if r["mark_offset_us"] is not None:
+            text += f"; time marks {r['mark_offset_us']:+.0f} µs against the PPS seconds"
+        if r["pps_rejected"]:
+            text += f"; {r['pps_rejected']} edges rejected as noise"
+        return text
+
+    def judge(r: dict):
+        if r["mark_offset_us"] is not None and abs(r["mark_offset_us"]) > limit_us:
+            return "marks off"
+        if r["new_rejects"] > 0:
+            return "noisy"
+        if r["edges_per_s"] is not None and abs(r["edges_per_s"] - 1.0) > 0.25:
+            return "wrong rate"
+        return None
+
+    link = Poller(f"pps: {node}", poll, period_s, log_path=log_path, describe=describe, judge=judge, clock=clock, **kwargs)
+    link.own_row_only = True
+    return link
+
+
 class _DirectDoor:
     """Transport that hands frames straight to a ``BusService`` in this process (practice mode)."""
 

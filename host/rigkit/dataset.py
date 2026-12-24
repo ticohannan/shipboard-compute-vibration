@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .runfile import FLAG_LOST, SAMPLES, TIME_PAIR, index_run
+from .runfile import FLAG_LOST, PPS, SAMPLES, TIME_PAIR, index_run
 
 
 class Part:
@@ -105,7 +105,7 @@ def as_utc_seconds(value, t0: float) -> float:
 class Dataset:
     def __init__(self, folder, cfg: dict | None = None, cache: bool = True):
         """``cfg`` defaults to the session's frozen ``config.json`` (needed for calibration and axes)."""
-        from .timesync import fit_clock
+        from .timesync import best_clock
 
         self.folder = Path(folder)
         self.cfg = cfg
@@ -131,8 +131,9 @@ class Dataset:
         for (node, run_id, resumed), parts in sorted(runs.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]), kv[0][2])):
             if resumed:
                 self.resumed[node] = max(self.resumed.get(node, 0), resumed)
-            pairs = []
+            pairs, edges = [], []
             for path, _header, index in parts:
+                edges += [int(t) for t in index["t_us"][index["type"] == PPS]]
                 rows = np.nonzero(index["type"] == TIME_PAIR)[0]
                 if len(rows):
                     with open(path, "rb") as f:
@@ -140,10 +141,15 @@ class Dataset:
                             f.seek(int(index["offset"][r]))
                             pairs.append((int(index["t_us"][r]), int.from_bytes(f.read(8), "little")))
             header0 = parts[0][1]
-            fit = fit_clock(sorted(set(pairs))) if len(pairs) >= 2 else None
+            # With GPS PPS edges in the record the clock is built on them (the time marks only say which second
+            # each edge is, and are measured against them); without, it is the straight line through the marks.
+            fit = best_clock(sorted(set(pairs)), edges)
             self.clocks.append({"node": node, "run_id": run_id, "resumed": resumed, "files": len(parts),
-                                "time_marks": len(set(pairs)),
-                                **({k: fit[k] for k in ("rate_error_ppm", "residual_rms_us", "residual_max_us", "span_s")}
+                                "time_marks": len(set(pairs)), "pps_edges": len(set(edges)),
+                                **({k: fit[k] for k in ("source", "rate_error_ppm", "residual_rms_us", "residual_max_us", "span_s",
+                                                        "edges_used", "edges_rejected", "seconds_missing", "wander_rms_us",
+                                                        "wander_max_us", "marks_compared", "mark_offset_us", "mark_jitter_us",
+                                                        "mark_offset_min_us", "mark_offset_max_us") if k in fit}
                                    if fit else {})})
             if fit:
                 to_ns = fit["to_utc_ns"]
@@ -292,6 +298,17 @@ class Dataset:
                     rows.append({"t_s": t - self.t0, "utc": pd.to_datetime(t, unit="s", utc=True), "node": node,
                                  "text": payload.decode("utf-8", "replace")})
         return pd.DataFrame(rows, columns=["t_s", "utc", "node", "text"]).sort_values("t_s").reset_index(drop=True)
+
+    def clock_table(self):
+        """Per logger, run and restart: where its clock comes from (``pps`` or ``marks``), the time marks and
+        PPS edges it holds, the scatter of those about the clock, and with PPS edges the time marks' offset
+        and jitter against them (microseconds; a negative offset means late marks)."""
+        import pandas as pd
+
+        keep = ["node", "resumed", "source", "time_marks", "pps_edges", "span_s", "rate_error_ppm", "residual_rms_us",
+                "seconds_missing", "edges_rejected", "wander_rms_us", "mark_offset_us", "mark_jitter_us"]
+        table = pd.DataFrame(self.clocks)
+        return table[[c for c in keep if c in table.columns]]
 
     def flashes(self):
         """The sync LED flashes the loggers wrote down: when (on the logger's clock, turned into UTC), which

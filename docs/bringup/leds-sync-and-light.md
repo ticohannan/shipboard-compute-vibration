@@ -48,7 +48,7 @@ A pin cannot power a light: 4 mA [PJRC] against the tens to hundreds of milliamp
 
 | From | To | Notes |
 | --- | --- | --- |
-| Teensy output pin (example: B pins 2 and 3) | 1 kΩ resistor | 2.6 mA into the base (*calculated*: (3.3 V − 0.7 V) / 1 kΩ), inside the pin's 4 mA [PJRC] |
+| Teensy output pin (example: B pins 2 and 5) | 1 kΩ resistor | 2.6 mA into the base (*calculated*: (3.3 V − 0.7 V) / 1 kΩ), inside the pin's 4 mA [PJRC] |
 | Other end of the resistor | Base of an NPN transistor | Good for a few hundred milliamps of light with a small-signal transistor of gain 100 or more (*assumed*); for more, a logic-level N-channel MOSFET that switches fully at 3.3 V on its gate |
 | Emitter | GND, shared by the Teensy and the light's supply | |
 | Collector | Light's negative lead | |

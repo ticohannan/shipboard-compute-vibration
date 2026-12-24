@@ -214,6 +214,29 @@ class Rig:
         return out
 
     # ---- LEDs on output pins: sync flashes and lights ---------------------------------------------
+    def pps(self):
+        """The GPS PPS inputs in the configuration: device, node, pin and, from the nodes that answer, the
+        edges counted, the age of the last edge, the edges rejected as too early, and the time marks' offset
+        from the PPS seconds (from the node's latest marks and edges; negative when marks are late)."""
+        import pandas as pd
+
+        from .timesync import live_mark_offset_us
+
+        rows = []
+        for d, dev in self.cfg["devices"].items():
+            if dev.get("part") != "pps_input":
+                continue
+            row = {"device": d, "node": self.node_of(d), "pin": dev.get("pins", {}).get("in")}
+            try:
+                status = self.bus.request_json(self.addresses[row["node"]], Msg.STATUS, retries=0)
+                report = self.bus.request_json(self.addresses[row["node"]], Msg.TIME_REPORT, retries=0)
+                row.update(edges=status["pps_edges"], age_ms=status["pps_age_ms"], rejected=status["pps_rejected"],
+                           mark_offset_us=live_mark_offset_us([tuple(p) for p in report["pairs"]], report.get("pps", [])))
+            except (BusError, NodeError, KeyError) as exc:
+                row.update(edges=None, age_ms=None, rejected=None, mark_offset_us=None, problem=str(exc))
+            rows.append(row)
+        return pd.DataFrame(rows)
+
     def outputs(self):
         """The LEDs in the configuration: device, node, pin, role (sync or light) and, from the nodes that
         answer, the level each is at and how often it has flashed in this run."""

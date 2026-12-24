@@ -52,6 +52,7 @@ Bring a printed copy and tick each line. Write the time beside each section; the
 1. Section 6: the Pi's `gps` self-test shows a fix, `pps` counts pulses, `chrony` shows the PPS source selected. Allow several minutes after power-on.
 2. The laptop's and the test PC's clocks are within the limits of section 6 of the Pi's.
 3. Each logger's `time:` row on the board is present and not `time off`.
+4. Each logger's `pps:` row counts edges, and the time marks' offset it shows is within the range found on the bench ([pps-on-the-loggers.md](pps-on-the-loggers.md)).
 
 ## G. Sensors, cameras, test PC
 
@@ -82,6 +83,7 @@ Bring a printed copy and tick each line. Write the time beside each section; the
 | A logger does not answer | Its supply voltage; the bus terminals; then [bus-roles.md](bus-roles.md) section 4 |
 | Frame errors on the bus | Reference wire; termination as on the bench; a second master ([bus-roles.md](bus-roles.md)) |
 | `time off` on a logger | The Pi's `chrony` and `pps` self-tests; who is master |
+| A `pps:` row lost or `noisy` | The GPS's fix; the PPS wire and its ground at that logger; the run goes on from the time marks |
 | No GPS fix | Antenna's view of the sky; its connector |
 | New noise on a sensor | A USB cable or monitor left plugged in; a mount touching metal; section C.3 again |
 | The test PC restarts or freezes | Note the time; its UPS; do not restart the loggers. Section 12.2 covers carrying on |

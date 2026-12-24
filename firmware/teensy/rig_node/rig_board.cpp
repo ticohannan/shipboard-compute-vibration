@@ -194,6 +194,21 @@ void sampleTick() {
 
 IntervalTimer rxTimer, sampleTimer;
 
+// ---- GPS PPS: every rising edge is stamped with the node clock in its own interrupt ---------------------
+
+volatile uint64_t ppsStamp[8];
+volatile uint8_t ppsWrite = 0, ppsRead = 0;
+int ppsPin = -1;
+
+void ppsEdge() {
+  uint64_t t = micros64();
+  uint8_t next = (uint8_t)((ppsWrite + 1) & 7);
+  if (next != ppsRead) {
+    ppsStamp[ppsWrite] = t;
+    ppsWrite = next;
+  }
+}
+
 // ---- board services for the node core -------------------------------------------------------------------
 
 SdFs sd;
@@ -425,6 +440,29 @@ class TeensyHal : public Hal {
     *tFirstUs = anchor - (uint64_t)((double)(written - 1 - d.taken) / d.s.rateHz * 1e6);
     d.taken += (uint64_t)n;
     *flags = f;
+    return n;
+  }
+
+  // -- GPS PPS input --
+  void ppsBegin(int pin) override {
+    if (ppsPin >= 0) detachInterrupt(digitalPinToInterrupt(ppsPin));
+    ppsPin = pin;
+    ppsRead = ppsWrite;
+    if (pin < 0) return;
+    pinMode(pin, INPUT_PULLDOWN);  // an unconnected PPS wire reads 0 instead of counting noise as pulses
+    attachInterrupt(digitalPinToInterrupt(pin), ppsEdge, RISING);
+    // Pin interrupts run ahead of the sampling timer (priority 96) and the bus timer (128), so that a
+    // sensor read in progress does not delay the stamp. No other pin interrupt is in use.
+    NVIC_SET_PRIORITY(IRQ_GPIO6789, 32);
+  }
+  int ppsTake(uint64_t *times, int max) override {
+    int n = 0;
+    noInterrupts();
+    while (ppsRead != ppsWrite && n < max) {
+      times[n++] = ppsStamp[ppsRead];
+      ppsRead = (uint8_t)((ppsRead + 1) & 7);
+    }
+    interrupts();
     return n;
   }
 

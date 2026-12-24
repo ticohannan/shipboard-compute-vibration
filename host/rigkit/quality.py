@@ -43,8 +43,11 @@ LIMITS = {                          # all assumed
     "spike_sigma": 25.0,            # a single sample this many robust standard deviations out
     "spike_share_warn": 1e-5,
     "gravity_g": (0.9, 1.1),        # an accelerometer's mean magnitude, in g
-    "clock_residual_us_warn": 200.0,
+    "clock_residual_us_warn": 200.0,   # scatter of what the clock is built from (time marks, or PPS edges) about it
     "clock_residual_us_fail": 2000.0,
+    "mark_offset_us_warn": 2000.0,     # time marks against the PPS seconds: twice the largest send delay assumed
+    "pps_missing_share_warn": 0.05,    # share of the seconds in a record without a usable PPS edge
+    "pps_rejected_share_warn": 0.01,   # share of the captured edges that were not PPS edges
     "frame_gap_s_warn": 0.5,        # a camera that delivered nothing for this long
 }
 _ORDER = {"fail": 0, "warning": 1, "info": 2}
@@ -232,15 +235,31 @@ def check(source, thorough: bool = False, limits: dict | None = None, chunk_s: f
             pass
     # ---- clocks ---------------------------------------------------------------------------------------------
     clocks = pd.DataFrame(ds.clocks)
+    with_pps = {dev.get("node") for dev in ((ds.cfg or {}).get("devices") or {}).values() if dev.get("part") == "pps_input"}
     for c in ds.clocks:
         who = c["node"] + (f" (after restart {c['resumed']})" if c["resumed"] else "")
+        if c.get("source") == "pps":
+            seconds = max(c["edges_used"] + c["seconds_missing"], 1)
+            if c["seconds_missing"] / seconds > lim["pps_missing_share_warn"]:
+                findings.append({"level": "warning", "subject": c["node"], "text": f"{who}: no usable PPS edge in {c['seconds_missing']} "
+                                 f"of {seconds} seconds; the clock bridges those in a straight line"})
+            if c["edges_rejected"] / max(c["pps_edges"], 1) > lim["pps_rejected_share_warn"]:
+                findings.append({"level": "warning", "subject": c["node"], "text": f"{who}: {c['edges_rejected']} of {c['pps_edges']} "
+                                 f"edges on the PPS input were not PPS edges (noise on the wire?)"})
+            if c.get("mark_offset_us") is not None and abs(c["mark_offset_us"]) > lim["mark_offset_us_warn"]:
+                findings.append({"level": "warning", "subject": c["node"], "text": f"{who}: the time marks are {c['mark_offset_us']:+.0f} "
+                                 f"\u00b5s from the PPS seconds, more than a send delay explains; what the sender of the marks "
+                                 f"timed itself (its sensors, the cameras) is off against this logger by that much"})
+        elif c["node"] in with_pps:
+            findings.append({"level": "warning", "subject": c["node"], "text": f"{who}: a PPS input is configured but "
+                             f"{c.get('pps_edges', 0)} edges were recorded; its clock rests on the time marks alone"})
         if c["time_marks"] < 2:
             findings.append({"level": "fail", "subject": c["node"], "text": f"{who}: {c['time_marks']} time marks, so its "
                              f"clock could not be tied to UTC; its times are a guess"})
-        elif c["residual_rms_us"] > lim["clock_residual_us_fail"]:
-            findings.append({"level": "fail", "subject": c["node"], "text": f"{who}: time marks scatter {c['residual_rms_us']:.0f} \u00b5s rms about the fit"})
-        elif c["residual_rms_us"] > lim["clock_residual_us_warn"]:
-            findings.append({"level": "warning", "subject": c["node"], "text": f"{who}: time marks scatter {c['residual_rms_us']:.0f} \u00b5s rms about the fit"})
+        elif c["residual_rms_us"] > lim["clock_residual_us_fail"] or c["residual_rms_us"] > lim["clock_residual_us_warn"]:
+            what = "PPS edges scatter" if c.get("source") == "pps" else "time marks scatter"
+            level = "fail" if c["residual_rms_us"] > lim["clock_residual_us_fail"] else "warning"
+            findings.append({"level": level, "subject": c["node"], "text": f"{who}: {what} {c['residual_rms_us']:.0f} \u00b5s rms about the fit"})
         if c["resumed"]:
             findings.append({"level": "warning", "subject": c["node"], "text": f"{c['node']} restarted during the run (restart {c['resumed']}); "
                              f"the record has a hole there"})

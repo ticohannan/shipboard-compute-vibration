@@ -145,10 +145,25 @@ def quality_sections(q) -> list:
             {"samples": ",d", "coverage": pct, "rate_error": lambda v: f"{100 * v:+.3f} %", "clipped_share": pct,
              "lost_s": ".3f", "measured_rate_hz": ".2f", "longest_flat_s": ".2f"}, raw=("state",)) + "</div>"))
     if len(q.clocks):
-        sections.append(("Clocks", '<div class="card">' + table_html(q.clocks, {
-            "node": "Logger", "resumed": "Restart", "files": "Files", "time_marks": "Time marks", "span_s": "Over (s)",
-            "rate_error_ppm": "Clock rate error (ppm)", "residual_rms_us": "Scatter rms (\u00b5s)", "residual_max_us": "Scatter max (\u00b5s)"},
-            {"span_s": ".1f", "rate_error_ppm": "+.2f", "residual_rms_us": ".1f", "residual_max_us": ".1f"}) + "</div>"))
+        have = lambda names: {c: h for c, h in names.items() if c in q.clocks.columns and q.clocks[c].notna().any()}  # noqa: E731
+        html = table_html(q.clocks, have({
+            "node": "Logger", "resumed": "Restart", "files": "Files", "source": "Clock from", "time_marks": "Time marks",
+            "pps_edges": "PPS edges", "span_s": "Over (s)", "rate_error_ppm": "Clock rate error (ppm)",
+            "residual_rms_us": "Scatter rms (\u00b5s)", "residual_max_us": "Scatter max (\u00b5s)"}),
+            {"span_s": ".1f", "rate_error_ppm": "+.2f", "residual_rms_us": ".1f", "residual_max_us": ".1f", "pps_edges": ",d"})
+        html += ('<p class="sub">Clock from "pps": built on the GPS pulse-per-second edges the logger recorded; the time marks only '
+                 'say which second each edge is. Clock from "marks": one straight line through the time marks. Scatter: of the edges, '
+                 'or of the marks, about that clock.</p>')
+        if "source" in q.clocks.columns and (q.clocks.source == "pps").any():
+            html += table_html(q.clocks[q.clocks.source == "pps"], have({
+                "node": "Logger", "resumed": "Restart", "edges_used": "Edges used", "edges_rejected": "Edges rejected",
+                "seconds_missing": "Seconds without an edge", "wander_rms_us": "Off a straight line, rms (\u00b5s)",
+                "mark_offset_us": "Time marks against PPS (\u00b5s)", "mark_jitter_us": "Their jitter (\u00b5s)"}),
+                {"wander_rms_us": ".1f", "mark_offset_us": "+.1f", "mark_jitter_us": ".1f", "seconds_missing": ".0f",
+                 "edges_used": ".0f", "edges_rejected": ".0f"})
+            html += ('<p class="sub">Off a straight line: the error one line through the whole record would have made. Time marks '
+                     'against PPS: negative when the marks are late.</p>')
+        sections.append(("Clocks", '<div class="card">' + html + "</div>"))
     if len(q.files):
         sections.append(("Files", '<div class="card">' + table_html(q.files, {
             "file": "File", "node": "Logger", "size": "Bytes", "sound": "Blocks sound", "complete": "End block",

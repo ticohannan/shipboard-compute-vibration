@@ -34,7 +34,7 @@ def psd_statistics(ds: Dataset, device: str, window_s: float = 10.0, resolution_
     s = ds.streams[device]
     t_first = max(as_utc_seconds(start, ds.t0), float(s.utc[0]))
     t_last = min(as_utc_seconds(end, ds.t0) if end is not None else ds._end(s), ds._end(s))
-    count = int((t_last - t_first) // window_s)
+    count = int((t_last - t_first + 0.5 / float(s.info["rate_hz"])) // window_s)   # a window may lack half a sample
     if count < 1:
         raise ValueError("the stretch is shorter than one window")
     picks = np.arange(count) if count <= max_windows else np.unique(np.linspace(0, count - 1, max_windows).round().astype(int))

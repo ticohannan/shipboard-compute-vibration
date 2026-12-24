@@ -63,7 +63,7 @@ Follow the part guides first, so each sensor is known to work with its bring-up 
 2. `onewire_scan` finds every probe and reports the read method `bulk` with a pass time near one conversion (0.75 s at 12 bits, *documented* in the DS18B20 datasheet). If it reports `one by one`, readings come every 2 to 3 s with three probes: note the kernel version.
 3. Warm one probe by hand: its card on the page follows within 3 s, and the other probes do not move.
 4. Laptop through the Pi (`BUS_URL = "socket://<pi>:5485"`): sections 4 to 6 give the same results as with the laptop as master.
-5. Time marks from the Pi: clock fits as in stage 1, check 8. With the PPS also wired to a Teensy pin, compare the node's fitted UTC of a PPS edge with the true second.
+5. Time marks from the Pi: clock fits as in stage 1, check 8. With the PPS wired to the loggers as well: the checks of [pps-on-the-loggers.md](pps-on-the-loggers.md), which give the time marks' offset and jitter against the PPS edges.
 6. The heartbeat stages of `heartbeat-links.md`.
 7. With the dashboard open through the Pi for ten minutes: note the bus share at the default rates and compare with the quarter of the bus the design calculates.
 

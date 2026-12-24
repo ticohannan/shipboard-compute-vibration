@@ -7,7 +7,7 @@ afterwards it can be checked which ones the alarms, the marks and the quality re
 
     inj = faults.Injector(rig, testpc=live_pc, folder=sess.folder)
     inj.sensor("acc_1", "stuck")          # dead, stuck, clipping, noisy; None to mend
-    inj.node("teensy_a", "silent")        # silent, card_full, dropping, power_loss; None to mend
+    inj.node("teensy_a", "silent")        # silent, card_full, dropping, power_loss, no_pps; None to mend
     inj.testpc_fault("hang")                  # hang, wrong_results, gpu_link, gpu_hot; None to mend
     inj.bus(corrupt=5)                    # damage the next five replies
     inj.clear()
@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 SENSOR_FAULTS = ("dead", "stuck", "clipping", "noisy")
-NODE_FAULTS = ("silent", "card_full", "dropping", "power_loss")
+NODE_FAULTS = ("silent", "card_full", "dropping", "power_loss", "no_pps")
 TESTPC_FAULTS = ("hang", "wrong_results", "gpu_link", "gpu_hot")
 
 # name -> steps of (seconds after the start, what, arguments). "{vib}" is the first accelerometer,
@@ -84,8 +84,10 @@ class Injector:
         if fault is not None and fault not in NODE_FAULTS:
             raise ValueError(f"node fault must be one of {NODE_FAULTS} or None")
         node = self.nodes[name]
+        if hasattr(node, "collect_pps"):
+            node.collect_pps()      # edges up to this moment belong to the state before the change
         if fault is None:
-            for key in ("silent", "card_full", "dropping"):
+            for key in ("silent", "card_full", "dropping", "no_pps"):
                 node.faults.pop(key, None)
             if node.state == "fault":
                 node.state = "idle"
@@ -124,7 +126,7 @@ class Injector:
         rows = []
         for name, node in self.nodes.items():
             rows += [{"target": d, "fault": f} for d, f in node.faults.get("sensors", {}).items()]
-            rows += [{"target": name, "fault": k} for k in ("silent", "card_full", "dropping") if node.faults.get(k)]
+            rows += [{"target": name, "fault": k} for k in ("silent", "card_full", "dropping", "no_pps") if node.faults.get(k)]
         if self.testpc is not None:
             rows += [{"target": "testpc", "fault": k} for k, v in getattr(self.testpc, "faults", {}).items() if v]
         return rows

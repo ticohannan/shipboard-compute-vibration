@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 
 import numpy as np
 
@@ -42,12 +43,26 @@ class SimNode(Node):
         # "sensors" {device: "dead" | "stuck" | "clipping" | "noisy"}.
         self.faults: dict = {}
         self.load_outputs(self.devices)
-        self.devices = {d: v for d, v in self.devices.items() if v.get("kind") != "output"}
+        self.load_pps(self.devices)
+        self.devices = {d: v for d, v in self.devices.items() if v.get("kind") not in ("output", "timing")}
+        self._pps_second = int(time.time())      # the last whole UTC second for which a pretend PPS edge was made
 
     def handle(self, frame):
         if self.faults.get("silent"):
             return None
         return super().handle(frame)
+
+    def collect_pps(self) -> None:
+        """A pretend GPS: one edge at every whole second of this computer's clock since the last call,
+        stamped on this node's clock. The practice fault ``no_pps`` stops it."""
+        if self.pps_pin is None:
+            return
+        now_utc, now_local = time.time(), self.local_us()
+        latest = int(now_utc)
+        if not self.faults.get("no_pps"):
+            for second in range(self._pps_second + 1, latest + 1):
+                self.pps_edge(int(now_local - (now_utc - second) * 1e6 * (1 + self.clock_ppm * 1e-6)))
+        self._pps_second = latest
 
     def status(self) -> dict:
         if self.state == "running":
@@ -152,6 +167,7 @@ class SimNode(Node):
             time.sleep(off_s)
         self._t0 = time.monotonic()
         self._pairs, self._live, self._live_last = [], {}, {}
+        self.pps_edges, self.pps_rejected, self._pps_recent, self._pps_second, self.run_pps = 0, 0, [], int(time.time()), []
         self.state, self.run_id, self.dropped_samples = "idle", None, 0
         return self.resume_run()
 
@@ -181,6 +197,10 @@ class SimNode(Node):
                 t += period_us + float(self._rng.integers(0, 100000))
         for local, text in sorted(events):
             w.event(local, text)
+        self.collect_pps()
+        for local, number, gap in self.run_pps:
+            if local >= self._run_started_us:
+                w.pps(local, number, gap)
         for i, (s, raw) in enumerate(zip(streams, data)):
             per_block = max(int(s["rate_hz"] * 0.1), 1)
             for k in range(0, len(raw), per_block):
