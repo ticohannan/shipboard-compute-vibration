@@ -117,6 +117,18 @@ class Rig:
     def peek(self, device_id: str) -> dict:
         return self.bus.request_json(self.addresses[self.node_of(device_id)], Msg.PEEK, {"device": device_id})
 
+    def preview(self, on: bool = True, nodes=None) -> dict:
+        """Ask idle nodes to sample without recording (or to stop), so PEEK and LIVE show the sensors before a
+        run. Returns node -> "ok" or the reason it was refused. ARM ends a preview by itself."""
+        out = {}
+        for node in nodes or self.remote_nodes():
+            try:
+                self.bus.request_json(self.addresses[node], Msg.PREVIEW, {"on": 1 if on else 0})
+                out[node] = "ok"
+            except (BusError, IOError) as exc:
+                out[node] = str(exc)
+        return out
+
     def live(self, device_id: str, rate_hz: float, timeout: float | None = None, retries: int | None = None) -> dict:
         """Set a sensor's reduced live rate (0 switches it off) and fetch what the node has gathered since the
         last call: see ``protocol.unpack_live``. Samples come only while a run records."""

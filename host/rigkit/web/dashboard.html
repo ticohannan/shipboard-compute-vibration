@@ -93,6 +93,7 @@ body.show .grid.nodes, body.show .grid.tiles { grid-template-columns: repeat(aut
     <label>Speed <select data-set="replay_speed"></select></label>
     <button id="restart">Restart</button>
   </span>
+  <label class="livectl2" title="Idle loggers sample without recording, so the plots and the live signal work before a run"><input type="checkbox" id="preview"> Preview before a run</label>
   <button id="pause">Pause</button>
   <span class="spacer"></span>
   <label>Show <select id="metric"><option value="rms">RMS about the mean</option><option value="mean">Mean</option><option value="range">Range (max &minus; min)</option></select></label>
@@ -220,7 +221,7 @@ function nodeCard(name) {
   const el = document.createElement("div"); el.className = "card"; $("nodes").appendChild(el);
   return nodes[name] = { el, last: null, seen: 0 };
 }
-const STATES = { running: ["good", "\u25CF", "recording"], armed: ["warning", "\u25D0", "armed"], idle: ["ink2", "\u25CB", "idle"], "NO REPLY": ["critical", "\u2716", "no reply"], laptop: ["ink2", "\u25A0", "this computer"] };
+const STATES = { preview: ["warning", "\u25D0", "preview: NOT recording"], running: ["good", "\u25CF", "recording"], armed: ["warning", "\u25D0", "armed"], idle: ["ink2", "\u25CB", "idle"], "NO REPLY": ["critical", "\u2716", "no reply"], laptop: ["ink2", "\u25A0", "this computer"] };
 function drawNode(name) {
   const n = nodes[name], s = n.last; if (!s) return;
   const st = STATES[s.state] || ["ink2", "\u25CB", s.state || "?"], age = tNow - n.seen;
@@ -338,9 +339,11 @@ function syncControls() {
   const per = v => v < 1 ? (1 / v) + " per s" : v == 1 ? "every 1 s" : "every " + v + " s";
   document.querySelectorAll("select[data-set]").forEach(sel => { const k = sel.dataset.set; if (k === "replay_speed") fillSelect(sel, meta.speeds || [1], v => v + "\u00D7", settings[k]); else if (k === "live_rate_hz") fillSelect(sel, meta.live_rates_hz || [50], v => v + " Hz", settings[k]); else fillSelect(sel, meta.periods_s || [1], per, settings[k]); });
   $("pause").textContent = settings.paused ? "Resume" : "Pause";
+  $("preview").parentElement.hidden = replay; if (document.activeElement !== $("preview")) $("preview").checked = !!settings.preview;
 }
 document.querySelectorAll("select[data-set]").forEach(sel => sel.addEventListener("change", () => post({ [sel.dataset.set]: +sel.value })));
 $("pause").addEventListener("click", () => post({ paused: !settings.paused }));
+$("preview").addEventListener("change", () => post({ preview: $("preview").checked }));
 $("restart").addEventListener("click", () => post({ restart: true }));
 $("metric").addEventListener("change", () => { dirty = true; }); $("span").addEventListener("change", () => { dirty = true; });
 

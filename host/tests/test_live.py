@@ -570,3 +570,69 @@ def test_marks_from_the_page_and_in_replay(rig, tmp_path):
         assert post(board.url + "mark", {"text": "x"})[0] == 400  # a replay takes no new marks
     finally:
         board.stop()
+
+
+# ---- preview: sampling without recording, before a run -------------------------------------------------
+
+def test_preview_gives_live_signal_before_a_run_and_arm_ends_it(rig):
+    from rigkit.transport import NodeError
+
+    assert rig.preview(True) == {"pi": "ok", "teensy_a": "ok", "teensy_b": "ok"}
+    assert set(rig.status_all().state) == {"preview"}
+    rig.live("acc_0", 100)
+    time.sleep(0.4)
+    got = rig.live("acc_0", 100)
+    assert got["n"] >= 20 and got["preview"] and got["idle"]           # samples, and marked as not recording
+    assert [f for f in rig.list_files("teensy_a") if f["name"].startswith("run_")] == []
+    header, data = rig.capture("acc_1", 0.2)                            # a capture takes the sensor: preview ends
+    assert len(data) > 1000 and rig.status_all().set_index("node").state["teensy_a"] == "idle"
+    rig.preview(True)
+    rig.time_sync(count=3, interval_s=0.01)
+    rig.arm("after_preview", start_in_s=0.0)                            # no need to switch the preview off first
+    assert set(rig.status_all().state) == {"running"}
+    assert "busy" in rig.preview(True)["teensy_a"]                      # a recording is never turned into a preview
+    rig.preview(False)
+    assert set(rig.status_all().state) == {"running"}                   # and "preview off" leaves it alone
+    rig.stop()
+
+
+def test_collector_preview_switch(rig):
+    store = live.LiveStore()
+    col = live.Collector(rig, store)
+    col.poll_once(now=0.0)
+    assert set(rig.status_all().state) == {"idle"}
+    col.set(preview=True)
+    col.enable_live("acc_0", rate_hz=100)
+    for k in range(5):
+        time.sleep(0.15)
+        col.poll_once(now=10.0 + k)
+    assert set(rig.status_all().state) == {"preview"} and kinds(store, "wave")
+    assert kinds(store, "mark") == []                                    # going into preview is not an event
+    assert kinds(store, "status")[-1]["state"] == "preview"
+    start_run(rig)                                                       # the operator arms: preview gives way
+    col.poll_once(now=30.0)
+    col.poll_once(now=40.0)
+    assert set(rig.status_all().state) == {"running"}
+    assert [e["text"] for e in kinds(store, "mark")][:1] == ["pi: preview \u2192 running"]
+    rig.stop()
+    col.poll_once(now=50.0)
+    col.poll_once(now=60.0)
+    assert set(rig.status_all().state) == {"preview"}                    # after the run the preview comes back
+    col.set(preview=False)
+    col.poll_once(now=70.0)
+    assert set(rig.status_all().state) == {"idle"}
+    col.set(preview=True)
+    col.poll_once(now=80.0)
+    col.poll_once(now=90.0)
+    col.stop()                                                           # closing the display ends its previews
+    assert set(rig.status_all().state) == {"idle"}
+
+
+def test_collector_leaves_a_preview_it_did_not_start(rig):
+    store = live.LiveStore()
+    col = live.Collector(rig, store)
+    rig.preview(True, nodes=["teensy_a"])
+    col.poll_once(now=0.0)
+    col.poll_once(now=10.0)
+    col.stop()
+    assert rig.status_all().set_index("node").state["teensy_a"] == "preview"

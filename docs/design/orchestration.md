@@ -101,7 +101,7 @@ host/
     configs/bench_example.json
   pi/                       service entry point, systemd unit, setup notes
   testpc/                   agent entry point, setup notes
-  tests/                    unit and integration tests (119 tests)
+  tests/                    unit and integration tests (123 tests)
 firmware/teensy/rig_node/   logger firmware, version 1
     rk_core.h               checksums, SHA-256, COBS frames, JSON reader (no hardware calls)
     rk_node.h, rk_node.cpp  the node: messages, time marks, configuration, captures, run files (no hardware calls)
@@ -209,6 +209,7 @@ COBS( dst | src | seq | type | payload 0..1024 bytes | CRC16 low | CRC16 high ) 
 | 0x12 | CONFIG_HASH | | Hash of the stored configuration |
 | 0x20 | ARM | Run id, start time in UTC | |
 | 0x21 | STOP | Stop time in UTC, or now | |
+| 0x22 | PREVIEW | `on`: 1 or 0 | |
 | 0x30 | SELFTEST | Test name: `i2c_scan`, `spi_whoami`, `onewire_scan`, `sd_speed`, `bus_speed` | Result |
 | 0x31 | CAPTURE | Device, duration | Name and size of the capture file |
 | 0x32 | PEEK | Device | Mean, RMS, minimum and maximum of the latest block |
@@ -224,7 +225,8 @@ COBS( dst | src | seq | type | payload 0..1024 bytes | CRC16 low | CRC16 high ) 
 - FILE_INFO gives no CRC-32 for files over 8 MB (summing them on the node would take too long); frames and run-file blocks carry their own checks.
 - The self-test `bus_speed` runs each stream alone for half a second and reports the samples per second that arrive.
 - CAPTURE, SELFTEST and FILE_DELETE are refused with `busy` during a run.
-- PEEK during a run answers from the newest block written for that stream; when idle the node samples the sensor for a quarter of a second first.
+- PREVIEW puts an idle node in state `preview`: every sensor is sampled and feeds PEEK and LIVE, and nothing is written to the card. ARM, STOP, CAPTURE, SELFTEST, a new configuration and FILE_DELETE end a preview by themselves before they act, so nothing has to be switched off first; a node that is armed or recording refuses PREVIEW with `busy`. A preview nobody has asked anything of for 60 s (*assumed*) ends by itself.
+- PEEK during a run or a preview answers from the newest block of that stream; when idle the node samples the sensor for a quarter of a second first.
 
 ### 7.3 Throughput
 
@@ -603,7 +605,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 
 **Rules that protect the recording.**
 
-- The collector only reads: STATUS, PEEK and LIVE on the bus, one call on the test PC. LIVE changes nothing on a node but which sensors it also reduces. During a run a node answers PEEK from the block it has just written, without touching the sensor.
+- The collector only reads: STATUS, PEEK and LIVE on the bus, one call on the test PC. LIVE changes nothing on a node but which sensors it also reduces. The one exception is the preview switch below, which is off unless asked for. During a run a node answers PEEK from the block it has just written, without touching the sensor.
 - One exchange at a time holds the bus (`Bus.lock`). A poll that finds the bus in use by a notebook cell is skipped, not queued.
 - A poll is sent once, with a 1 s wait and no retry (*assumed*). A logger that does not answer is asked again every 5 s (*assumed*), and its sensors wait until it answers.
 - When the collector's own share of bus time over the last 5 s passes a limit (50 %, *assumed*), sensor polls are skipped and only status continues.
@@ -611,6 +613,8 @@ To decide: camera model and interface, which computer records them, lighting ins
 - The page fetches events by number a few times a second; a slow or closed browser has no effect on the collector.
 
 **Bus cost.** With the example configuration, one status pass over three nodes is 373 bytes and one statistics pass over the nine fast sensors is 2,111 bytes, both directions together (*simulated*: reply sizes of the Python node; the firmware's status reply carries more fields). At 115,200 baud with an *assumed* 2 ms turnaround per exchange that is 0.04 s and 0.20 s (*calculated*), so the default periods use about a quarter of the bus and 2 statistics passes per second about 44 %. At 1 Mbaud the same passes take 0.01 s and 0.04 s (*calculated*). To measure on the real cable: these times, and whether polling during a run changes the dropped-sample count.
+
+**Preview before a run.** With `preview` switched on (the page's box, the notebook's button, `set(preview=True)`), the collector asks every idle logger to sample without recording, so the statistics follow the sensors continuously and the live signal works while the rig is being set up. A logger in preview is shown as "preview: NOT recording" in the warning colour. Arming a run needs no change: ARM ends the preview on each node, and after the run the collector starts it again. The collector never sends PREVIEW to a node that is armed or recording, ends only the previews it started, and ends them when the display is stopped.
 
 **Marks.** The collector compares each answer with the one before and makes a mark when something changed that deserves a second look: a logger changing state (error level for `fault`) or going silent, more blocks with dropped samples, more bus frame or card errors during a run, load jobs that did not end as `ok`, the load starting or stopping, the GPU's PCIe link changing generation or width, the test PC agent going silent or coming back, and a row of the link-status board changing state. Whatever was already there when watching began is not marked. The operator adds notes from the page's events panel, from the notebook (`livesess.mark("generator 2 on")`) or with a level (`mark(text, "warning")`). In replay, load jobs and Windows events are marked from the test PC's own files (`burst.jsonl`, `events.json`) at their own times, and the marks counted live from the job totals are then left out.
 
@@ -681,7 +685,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Analysis (`analysis/`) beyond quick looks | No | | |
 | Live collector, dashboard page, replay, marks | Version 1 | 21 tests: simulated nodes, the firmware's node code during a run, a silent test PC, recorded files | No |
 | Camera feed and recording with read-time stamps | Version 1 | Synthetic frames | No |
-| Reduced live signal from the loggers (section 13.1) | Version 1, in firmware and Python node | 8 tests on both | No |
+| Reduced live signal and preview (section 13.1) | Version 1, in firmware and Python node | 12 tests on both | No |
 | Faster bulk path for Teensy data | No | | |
 
 The checks for the first runs on hardware, stage by stage, are in [../bringup/orchestration-first-runs.md](../bringup/orchestration-first-runs.md). Next steps, in order: bench bring-up of `rig_node` on one Teensy with the laptop as bus master; the Pi service on the Pi with GPS; the agent on the test PC with a reference pass and a diagnostics snapshot; a full dry run on the bench.

@@ -19,7 +19,10 @@ and the notebook read the store; ``rigkit.replay`` fills the same store from rec
 
 Rules it keeps:
 
-* It only reads. It never arms, stops, captures or changes a node.
+* It only reads, with one exception that is off unless asked for: with ``preview`` on it asks idle
+  nodes to sample without recording, so that statistics and the live signal are there before a run.
+  It never arms, stops or captures, never touches a node that is armed or recording, and ends only
+  the previews it started.
 * Every period and every sensor's on/off switch can be changed while it runs (``Collector.set``);
   each change is itself an event, so the record shows what was being polled when.
 * Polling never queues up. A poll that is due while the bus is busy is skipped, and when the
@@ -59,6 +62,7 @@ DEFAULTS = {
     "live": {},                  # device id -> reduced live signal on or off (all off at the start)
     "live_rate_hz": 50.0,        # rate the loggers reduce to; the logger picks the nearest it can make
     "live_period_s": 0.5,        # how often the gathered samples are fetched
+    "preview": False,            # True: idle loggers sample without recording, for the page before a run
 }
 
 
@@ -192,6 +196,7 @@ class Collector:
         self._units: dict[str, str] = {}
         self._hist: dict[str, tuple] = {}                       # device -> (rate, newest reduced samples, last spectrum time)
         self._seen: dict[str, object] = {}                      # last value of everything marks are made from
+        self._previewed: set[str] = set()                       # nodes this collector put into preview
         rates = stream_table(rig.cfg, rig.lib).groupby("node")["bytes_per_s"].sum()
         self._write_rate = {n: float(r) * 1.05 for n, r in rates.items()}   # 5 % for block headers, as storage_check
         self._run_start: dict[str, tuple[float, float]] = {}   # node -> (time, free bytes) when it began running
@@ -234,7 +239,7 @@ class Collector:
                     new[key] = value
                 elif key == "bus_share_limit":
                     new[key] = min(max(float(value), 0.05), 1.0)
-                elif key == "paused":
+                elif key in ("paused", "preview"):
                     new[key] = bool(value)
                 else:
                     raise ValueError(f"unknown setting '{key}'")
@@ -309,12 +314,23 @@ class Collector:
             except Exception as exc:
                 self.store.push("note", "collector", text=f"test PC: {type(exc).__name__}: {exc}")
 
+    def end_previews(self) -> None:
+        """Send the nodes this collector put into preview back to idle (a recording is never touched)."""
+        for node in sorted(self._previewed):
+            if self._seen.get(f"state:{node}") == "preview":
+                try:
+                    self._exchange(node, Msg.PREVIEW, {"on": 0})
+                except (BusError, NodeError, OSError, ValueError):
+                    pass                 # it stops by itself a minute after the last question
+        self._previewed.clear()
+
     def stop(self) -> None:
         self._stop.set()
         for thread in (self._thread, self._pc_thread):
             if thread:
                 thread.join(timeout=5)
         self._pc_thread = None
+        self.end_previews()
 
     @property
     def running(self) -> bool:
@@ -372,6 +388,24 @@ class Collector:
         for node in self.rig.remote_nodes():
             if self._is_due(f"status:{node}", s["status_period_s"], now) and time.monotonic() >= self._down.get(node, 0):
                 self._status(node)
+        for node in self.rig.remote_nodes():
+            state = self._seen.get(f"state:{node}")
+            if node in self._down:
+                continue
+            if s["preview"] and state in ("idle", "preview"):
+                # at once for an idle node; every 20 s for one in preview, which keeps it from timing out
+                if self._is_due(f"preview:{node}", 2.0 if state == "idle" else 20.0, now):
+                    try:
+                        self._exchange(node, Msg.PREVIEW, {"on": 1})
+                        self._previewed.add(node)
+                    except (BusError, NodeError, OSError, ValueError):
+                        self._counts["failed"] += 1
+            elif not s["preview"] and state == "preview" and node in self._previewed:
+                try:
+                    self._exchange(node, Msg.PREVIEW, {"on": 0})
+                    self._previewed.discard(node)
+                except (BusError, NodeError, OSError, ValueError):
+                    self._counts["failed"] += 1
         if self.folder and self._is_due("laptop", max(s["status_period_s"], 2.0), now):
             usage = shutil.disk_usage(self.folder)
             self.store.push("status", "laptop", state="laptop", storage_free=usage.free, storage_total=usage.total)
@@ -485,7 +519,7 @@ class Collector:
             return
         self._down.pop(node, None)
         was, changed = self._changed(f"state:{node}", reply.get("state"))
-        if changed:
+        if changed and {was, reply.get("state")} != {"idle", "preview"}:      # preview on and off is no news
             self.mark(f"{node}: {was} \u2192 {reply.get('state')}", "error" if reply.get("state") == "fault" else "note",
                       key=node)
         for field, text in (("dropped_samples", "blocks with samples dropped"), ("frame_errors", "bus frame errors"),

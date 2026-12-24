@@ -240,3 +240,31 @@ def test_firmware_live_slots_run_out_and_a_stale_one_is_freed(rig):
     floats = rig.live("ct_test_pc", 20)
     assert floats["n"] >= 3 and np.allclose(floats["samples"], 3.0, atol=0.2)          # a float32 stream, in amperes
     rig.bus.request_json(3, Msg.STOP, {"stop_utc_ns": 0})
+
+
+def test_firmware_preview_samples_without_writing(rig):
+    rig.push_config("teensy_a")
+    before = {f["name"] for f in rig.list_files("teensy_a")}
+    assert rig.preview(True, nodes=["teensy_a"]) == {"teensy_a": "ok"}
+    assert rig.bus.request_json(2, Msg.STATUS)["state"] == "preview"
+    rig.live("acc_0", 100)
+    time.sleep(0.5)
+    got = rig.live("acc_0", 100)
+    assert got["n"] >= 30 and got["preview"] and got["idle"] and not got["lost"]
+    assert np.allclose(got["samples"].mean(axis=0), [0, 0, 1], atol=0.02)
+    peek = rig.peek("acc_1")
+    assert peek["n"] > 0 and abs(peek["mean"][2] - 1.0) < 0.01           # statistics from the preview's own blocks
+    assert {f["name"] for f in rig.list_files("teensy_a")} == before     # nothing written
+    header, data = rig.capture("acc_2", 0.2)                             # a capture ends the preview
+    assert len(data) > 1000 and rig.bus.request_json(2, Msg.STATUS)["state"] == "idle"
+    rig.preview(True, nodes=["teensy_a"])
+    rig.time_sync(count=3, interval_s=0.05)
+    rig.bus.request_json(2, Msg.ARM, {"run_id": "pv", "start_utc_ns": time.time_ns() + 100_000_000})   # straight from preview
+    time.sleep(0.6)
+    assert rig.bus.request_json(2, Msg.STATUS)["state"] == "running"
+    assert "busy" in rig.preview(True, nodes=["teensy_a"])["teensy_a"]
+    rig.preview(False, nodes=["teensy_a"])
+    assert rig.bus.request_json(2, Msg.STATUS)["state"] == "running"
+    rig.bus.request_json(2, Msg.STOP, {"stop_utc_ns": 0})
+    run = read_run((rig.folder / "teensy_a" / "run_pv_p000.rkr").read_bytes())
+    assert run.problems == [] and run.summary().blocks_flagged_lost.sum() == 0

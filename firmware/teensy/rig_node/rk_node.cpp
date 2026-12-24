@@ -39,6 +39,7 @@ const char *Node::state() const {
     case R_ARMED: return "armed";
     case R_RUNNING: return "running";
     case R_FAULT: return "fault";
+    case R_PREVIEW: return "preview";
     default: return "idle";
   }
 }
@@ -78,6 +79,44 @@ void Node::service() {
     logStreams();
     if (stopLocalUs_ && now >= stopLocalUs_) endRun();
   }
+  if (run_ == R_PREVIEW) {
+    previewStreams();
+    if (now - previewTouchUs_ > PREVIEW_STALE_US) endPreview();
+  }
+}
+
+// ---- preview: sample without recording ------------------------------------------------------------
+
+void Node::beginPreview() {
+  for (int i = 0; i < hal_.streamCount() && i < MAX_STREAMS; i++) hal_.streamStart(i);
+  memset(peek_, 0, sizeof(peek_));
+  previewTouchUs_ = hal_.micros64();
+  run_ = R_PREVIEW;
+}
+
+void Node::endPreview() {
+  for (int i = 0; i < hal_.streamCount() && i < MAX_STREAMS; i++) hal_.streamStop(i);
+  run_ = R_IDLE;
+}
+
+void Node::previewStreams() {
+  for (int i = 0; i < hal_.streamCount() && i < MAX_STREAMS; i++) {
+    const StreamInfo &s = hal_.stream(i);
+    for (int pass = 0; pass < 4; pass++) {
+      uint64_t t0 = 0;
+      uint16_t flags = 0;
+      int n = hal_.streamRead(i, block_, BLOCK_BYTES / s.sampleBytes, &t0, &flags);
+      if (n <= 0) break;
+      stats(i, block_, n, t0, true);
+    }
+  }
+  liveExpire();
+}
+
+void Node::liveExpire() {
+  uint64_t now = hal_.micros64();
+  for (int i = 0; i < LIVE_SLOTS; i++)  // nobody reads it any more: stop spending time on it
+    if (live_[i].stream >= 0 && now - live_[i].lastReadUs > LIVE_STALE_US) live_[i].stream = -1;
 }
 
 void Node::handle(const uint8_t *body, int n, uint64_t tUs) {
@@ -117,6 +156,11 @@ int Node::findStream(const char *device) {
 int Node::dispatch(uint8_t type, const uint8_t *p, int n, uint64_t tUs, uint8_t *status) {
   const char *js = (const char *)p, *jsEnd = js + n;
   char text[96];
+  // Anything that needs the sensors or the card for itself ends a preview first.
+  if (run_ == R_PREVIEW && (type == M_ARM || type == M_STOP || type == M_SELFTEST || type == M_CAPTURE ||
+                            type == M_CONFIG_PUT || type == M_CONFIG_COMMIT || type == M_FILE_DELETE))
+    endPreview();
+  if (run_ == R_PREVIEW && (type == M_PEEK || type == M_LIVE || type == M_PREVIEW)) previewTouchUs_ = hal_.micros64();
   switch (type) {
     case M_PING:
       memcpy(out_ + 1, p, (size_t)n);
@@ -201,6 +245,18 @@ int Node::dispatch(uint8_t type, const uint8_t *p, int n, uint64_t tUs, uint8_t 
       if (startUnsynced_) startLocalUs_ = hal_.micros64();  // no time marks yet: start now and say so in M_STATUS
       stopLocalUs_ = 0;
       run_ = R_ARMED;
+      return 0;
+    }
+
+    case M_PREVIEW: {  // {"on":1}: sample without recording; {"on":0}: back to idle
+      bool on = jsonGetNum(js, jsEnd, "on", 0) != 0;
+      if (!on) {
+        if (run_ == R_PREVIEW) endPreview();
+        return 0;
+      }
+      if (run_ == R_PREVIEW) return 0;
+      if (run_ != R_IDLE) return fail(status, ST_BUSY, out_, "armed or running");
+      beginPreview();
       return 0;
     }
 
@@ -447,9 +503,7 @@ void Node::logStreams() {
       samples_[i] += (uint32_t)n;
     }
   }
-  uint64_t now = hal_.micros64();
-  for (int i = 0; i < LIVE_SLOTS; i++)  // nobody reads it any more: stop spending time on it
-    if (live_[i].stream >= 0 && now - live_[i].lastReadUs > LIVE_STALE_US) live_[i].stream = -1;
+  liveExpire();
   if (partWritten_ >= partBytes) {
     closePart(false);
     partIndex_++;
@@ -533,7 +587,8 @@ void Node::stats(int si, const uint8_t *data, int nSamples, uint64_t t0Us, bool 
 // LIVE: sets the reduced rate for one stream (0 switches it off) and returns what has gathered since
 // the last call. Reply: u64 node time of the first sample, f32 reduced rate, f32 scale, u16 sample
 // count, u8 channels, u8 format (0: int16, value = raw * scale; 1: float32 in physical units),
-// u16 flags (1: older samples were lost, 2: not recording), u16 samples averaged into one; then the samples.
+// u16 flags (1: older samples were lost, 2: not recording, 4: preview), u16 samples reduced into one;
+// then the samples.
 int Node::live(int si, double rateHz, uint8_t *status) {
   const StreamInfo &s = hal_.stream(si);
   Live *lv = liveSlot(si);
@@ -545,7 +600,8 @@ int Node::live(int si, double rateHz, uint8_t *status) {
   memcpy(h + 12, &scale, 4);
   h[18] = (uint8_t)ch;
   h[19] = asInt ? 0 : 1;
-  put16(h + 20, run_ == R_RUNNING ? 0 : 2);
+  uint16_t state = (uint16_t)(run_ == R_RUNNING ? 0 : run_ == R_PREVIEW ? 2 | 4 : 2);
+  put16(h + 20, state);
   if (rateHz <= 0) {
     if (lv) lv->stream = -1;
     return LIVE_HEAD;
@@ -576,7 +632,7 @@ int Node::live(int si, double rateHz, uint8_t *status) {
   if (lv->count > 0) put64(h, lv->newestUs - (uint64_t)((double)(lv->count - 1) * periodUs));
   memcpy(h + 8, &rate, 4);
   put16(h + 16, (uint16_t)n);
-  put16(h + 20, (uint16_t)((lv->lost ? 1 : 0) | (run_ == R_RUNNING ? 0 : 2)));
+  put16(h + 20, (uint16_t)((lv->lost ? 1 : 0) | state));
   put16(h + 22, every);
   lv->lost = false;
   uint8_t *p = h + LIVE_HEAD;
@@ -600,7 +656,7 @@ int Node::live(int si, double rateHz, uint8_t *status) {
 int Node::peek(const char *device) {
   int si = findStream(device);
   const StreamInfo &s = hal_.stream(si);
-  if (run_ != R_RUNNING) {  // idle: sample for a quarter second
+  if (run_ != R_RUNNING && run_ != R_PREVIEW) {  // idle: sample for a quarter second
     if (!hal_.streamStart(si)) return json("{\"error\":\"stream did not start\"}");
     int have = 0, maxS = BLOCK_BYTES / s.sampleBytes, want = (int)(s.rateHz * 0.25f);
     if (want < 1) want = 1;

@@ -216,6 +216,9 @@ def live_controls(session):
         rows.append(menu)
     pause = w.ToggleButton(value=col.settings["paused"], description="Pause all polling", icon="pause")
     pause.observe(lambda change: col.set(paused=change["new"]), names="value")
+    preview = w.ToggleButton(value=col.settings.get("preview", False), icon="eye", layout=w.Layout(width="330px"),
+                             description="Preview before a run (nothing is recorded)")
+    preview.observe(lambda change: col.set(preview=change["new"]), names="value")
     boxes = {}
     by_node: dict[str, list] = {}
     for d, info in col.devices.items():
@@ -248,4 +251,4 @@ def live_controls(session):
                               w.HBox([rate, fetch]), w.HBox(signal, layout=w.Layout(flex_flow="row wrap"))]))
     link = w.HTML(f'Page: <a href="{session.url}" target="_blank">{session.url}</a> &nbsp; '
                   f'presentation layout: <a href="{session.url}?view=show" target="_blank">{session.url}?view=show</a>')
-    return w.VBox([link, w.HBox(rows[:2]), w.HBox(rows[2:]), pause, *groups])
+    return w.VBox([link, w.HBox(rows[:2]), w.HBox(rows[2:]), w.HBox([pause, preview]), *groups])

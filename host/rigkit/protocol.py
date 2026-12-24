@@ -37,6 +37,7 @@ class Msg:
     CONFIG_HASH = 0x12   # -> JSON: sha256 of the stored configuration
     ARM = 0x20           # JSON: run_id, start_utc_ns
     STOP = 0x21          # JSON: stop_utc_ns (0 = now)
+    PREVIEW = 0x22       # JSON: on (1 or 0): sample without recording, for PEEK and LIVE before a run
     SELFTEST = 0x30      # JSON: test name and arguments -> JSON result
     CAPTURE = 0x31       # JSON: device, duration_ms -> JSON: file name and size
     PEEK = 0x32          # JSON: device -> JSON: statistics of the latest block
@@ -172,7 +173,7 @@ def json_payload(obj) -> bytes:
 
 
 LIVE_HEAD = struct.Struct("<QffHBBHH")   # t0_us, rate_hz, scale, n, channels, format, flags, every
-LIVE_LOST, LIVE_IDLE = 1, 2
+LIVE_LOST, LIVE_IDLE, LIVE_PREVIEW = 1, 2, 4   # LIVE_IDLE: not recording (set in preview too)
 LIVE_SLOTS, LIVE_RING, LIVE_STALE_US = 6, 192, 5_000_000
 LIVE_REPLY_BYTES = 1000                   # header and samples of one reply; the nodes keep replies to this size
 
@@ -202,7 +203,8 @@ def unpack_live(payload: bytes) -> dict:
     samples = data.reshape(-1, channels).astype(np.float64) * (1.0 if fmt else scale)
     room = (LIVE_REPLY_BYTES - LIVE_HEAD.size) // (max(channels, 1) * (4 if fmt else 2))
     return {"t0_us": t0_us, "rate_hz": rate_hz, "n": n, "channels": channels, "every": every, "samples": samples,
-            "lost": bool(flags & LIVE_LOST), "idle": bool(flags & LIVE_IDLE), "full": n >= room}
+            "lost": bool(flags & LIVE_LOST), "idle": bool(flags & LIVE_IDLE), "preview": bool(flags & LIVE_PREVIEW),
+            "full": n >= room}
 
 
 def pack_file_read(name: str, offset: int, length: int) -> bytes:

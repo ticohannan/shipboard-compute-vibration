@@ -23,9 +23,10 @@ Other plans this one leans on: the sensor guides in this folder for each part, `
 3. The notebook runs from top to bottom with `SIMULATE = True` and no cell shows an error.
 4. Section 12.0: the page opens in the laptop's browser, every panel fills, and the mark "simulated data" shows. Change a poll rate on the page and in the notebook menu: each follows the other within a second.
 5. Arm the practice run, tick `signal` on one vibration sensor: a waveform and a spectrum appear on its card. Untick it: the waveform stops growing.
-6. Type a note into the events panel: it appears in the list and as a line on every time plot.
-7. Section 13.2: the replay page plays the practice session; speed, pause and restart work.
-8. `?view=show` on a second screen: no menus, readable from across a room.
+6. Before arming, tick "Preview before a run": every logger shows "preview: NOT recording" and `signal` works without a run.
+7. Type a note into the events panel: it appears in the list and as a line on every time plot.
+8. Section 13.2: the replay page plays the practice session; speed, pause and restart work.
+9. `?view=show` on a second screen: no menus, readable from across a room.
 
 ## 1. One logger, laptop as bus master
 
@@ -42,9 +43,10 @@ Follow the part guides first, so each sensor is known to work with its bring-up 
 9. A two-minute run: STATUS shows `running`, `dropped_samples` stays 0, the run file reads without problems, and `summary()` shows no flagged blocks and no sequence gaps.
 10. The same with the live dashboard open at its default rates: still 0 dropped. This is the first real test of PEEK and STATUS during a run.
 11. The same with `signal` ticked for every vibration sensor at 100 Hz: still 0 dropped, the waveform moves when the board is tapped, and the bus share on the page stays under its limit. If blocks are flagged here and not in check 10, the reduced signal costs too much processor time at this rate: repeat at 50 Hz and note both.
-12. Leave a live sensor unread (pause the collector for 10 s, then resume): the waveform continues without the node having been restarted.
-13. Two hours on the final card with the dashboard open: no flagged blocks, time marks in the file to the end, and the storage "room for" figure on the page falls by two hours.
-14. Pull the card during a run: the node goes to `fault`, the page shows an error mark, and the file up to that point still reads.
+12. With no run going, tick "Preview before a run": the node shows "preview: NOT recording", the statistics move when the board is tapped, `signal` gives a waveform, and no run file appears on the card. Arm a run without unticking it: the node records, and after the stop it returns to preview. Stop the dashboard: the node is idle.
+13. Leave a live sensor unread (pause the collector for 10 s, then resume): the waveform continues without the node having been restarted.
+14. Two hours on the final card with the dashboard open: no flagged blocks, time marks in the file to the end, and the storage "room for" figure on the page falls by two hours.
+15. Pull the card during a run: the node goes to `fault`, the page shows an error mark, and the file up to that point still reads.
 
 ## 2. The second logger
 

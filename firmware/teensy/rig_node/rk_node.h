@@ -99,7 +99,14 @@ class Node {
   char configSha_[65] = "";
 
   // run
-  enum RunState { R_IDLE, R_ARMED, R_RUNNING, R_FAULT } run_ = R_IDLE;
+  // R_PREVIEW: the sensors are sampled and feed PEEK and LIVE, and nothing is written to the card.
+  enum RunState { R_IDLE, R_ARMED, R_RUNNING, R_FAULT, R_PREVIEW } run_ = R_IDLE;
+  static const uint64_t PREVIEW_STALE_US = 60000000;  // nobody looked for this long: stop sampling
+  uint64_t previewTouchUs_ = 0;
+  void beginPreview();
+  void endPreview();
+  void previewStreams();
+  void liveExpire();
   char runId_[64] = "";
   uint64_t startUtcNs_ = 0, startLocalUs_ = 0, stopLocalUs_ = 0;
   bool startUnsynced_ = false;

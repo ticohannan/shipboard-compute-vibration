@@ -79,13 +79,14 @@ class Node:
     def _live_reply(self, device: str, rate_hz: float):
         """LIVE, as the firmware does it: the mean of every ``every`` samples is kept in a ring of
         LIVE_RING while a run records; each call hands out what has gathered and sets the rate."""
-        from .protocol import LIVE_IDLE, LIVE_LOST, LIVE_RING, LIVE_SLOTS, LIVE_STALE_US, pack_live
+        from .protocol import LIVE_IDLE, LIVE_LOST, LIVE_PREVIEW, LIVE_RING, LIVE_SLOTS, LIVE_STALE_US, pack_live
 
         info = self.live_info(device)
         if info is None:
             return Status.NOT_FOUND, b"no live signal for this device"
         channels, as_int = len(info["channels"]), info["dtype"] == "int16"
-        idle = 0 if self.state == "running" else LIVE_IDLE
+        idle = {"running": 0, "preview": LIVE_IDLE | LIVE_PREVIEW}.get(self.state, LIVE_IDLE)
+        sampling = self.state in ("running", "preview")
         now = self.local_us()
         for d in [d for d, st in self._live.items() if d != device and now - st["read_us"] > LIVE_STALE_US]:
             del self._live[d]
@@ -105,7 +106,7 @@ class Node:
                       comb=np.zeros((3, channels), dtype=np.int64))
         st["read_us"] = now
         period_us = every * 1e6 / info["rate_hz"]
-        if not idle:
+        if sampling:
             t0, raw = self.live_source(device)
             x = np.asarray(raw).reshape(-1, channels)
             if len(x):
@@ -227,6 +228,16 @@ class Node:
             return Status.OK, b""
         if mtype == Msg.CONFIG_HASH:
             return self._json({"sha256": self.config_sha})
+        if self.state == "preview" and mtype in (Msg.ARM, Msg.STOP, Msg.SELFTEST, Msg.CAPTURE, Msg.CONFIG_PUT,
+                                                 Msg.CONFIG_COMMIT, Msg.FILE_DELETE):
+            self.state = "idle"       # anything that needs the sensors or the card for itself ends a preview
+        if mtype == Msg.PREVIEW:
+            on = bool(json.loads(payload).get("on")) if payload else False
+            if on and self.state not in ("idle", "preview"):
+                return Status.BUSY, b"armed or running"
+            if on or self.state == "preview":
+                self.state = "preview" if on else "idle"
+            return Status.OK, b""
         if mtype == Msg.ARM:
             if self.state != "idle":
                 return Status.BUSY, b"already armed or running"
