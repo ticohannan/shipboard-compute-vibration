@@ -6,6 +6,7 @@ The collector polls, each at its own period:
 * every node's STATUS (state, dropped samples, error counters, storage),
 * PEEK statistics of every enabled sensor (mean, RMS, minimum, maximum of the latest block),
 * the test PC agent's latest diagnostics row,
+* the rows of a link-status board (``rigkit.heartbeat.Board``), when one is given,
 
 and puts each answer into a ``LiveStore`` as one event. The dashboard page (``rigkit.dashboard``)
 and the notebook read the store; ``rigkit.replay`` fills the same store from recorded files.
@@ -37,13 +38,13 @@ from .protocol import Msg
 from .transport import BusError, NodeError
 
 PERIODS_S = [0.25, 0.5, 1.0, 2.0, 4.0, 10.0]     # the choices offered in the menus
-SLOW_KINDS = {"temperature", "gps"}              # sensors whose reading itself takes about a second
+SLOW_KINDS = {"temperature", "gps"}              # sensors with at most one new reading a second
 SENSOR_KINDS = {"accelerometer", "imu", "microphone", "temperature", "current"}
 
 DEFAULTS = {
     "status_period_s": 1.0,      # node state and counters
     "stats_period_s": 1.0,       # sensor statistics, fast sensors
-    "slow_period_s": 10.0,       # sensor statistics, SLOW_KINDS
+    "slow_period_s": 2.0,        # sensor statistics, SLOW_KINDS
     "testpc_period_s": 1.0,      # test PC diagnostics row
     "bus_share_limit": 0.5,      # above this share of bus time, sensor statistics pause (assumed limit)
     "paused": False,             # True: nothing is polled
@@ -159,13 +160,13 @@ class Collector:
 
     TESTPC_TIMEOUT_S = 2.0
     POLL_TIMEOUT_S = 1.0     # an idle node samples for a quarter second before it answers PEEK (assumed margin)
-    SLOW_TIMEOUT_S = 3.0     # a 1-Wire temperature reading takes about a second (assumed margin)
     DOWN_RETRY_S = 5.0
 
-    def __init__(self, rig, store: LiveStore, testpc=None, folder=None, settings: dict | None = None):
+    def __init__(self, rig, store: LiveStore, testpc=None, folder=None, settings: dict | None = None, links=None):
         from .storage import stream_table
 
         self.rig, self.store, self.testpc, self.folder = rig, store, testpc, folder
+        self.links = links             # a heartbeat Board: its sources are read, its own log and widget left alone
         if hasattr(testpc, "url") and hasattr(testpc, "token"):
             # Our own client with a short wait: a test PC that has hung must not hold the display up.
             self.testpc = type(testpc)(testpc.url, testpc.token, timeout=self.TESTPC_TIMEOUT_S)
@@ -318,6 +319,11 @@ class Collector:
             self.store.push("status", "laptop", state="laptop", storage_free=usage.free, storage_total=usage.total)
         if self.testpc is not None and self._pc_thread is None and self._is_due("testpc", s["testpc_period_s"], now):
             self._testpc()
+        if self.links is not None and self._is_due("links", max(s["status_period_s"], 1.0), now):
+            rows = [{"link": name, **{k: v for k, v in source.snapshot().items() if k != "link"}}
+                    for name, source in list(self.links.sources.items())]
+            self.store.push("links", rows=[{k: r.get(k) for k in ("link", "state", "age_s", "detail", "simulated")}
+                                           for r in rows])
         over = self.bus_share() > s["bus_share_limit"]
         for d, on in s["devices"].items():
             if not on or d in self._dead or self.devices[d]["node"] in self._down:
@@ -364,8 +370,7 @@ class Collector:
     def _stats(self, device: str) -> None:
         node = self.devices[device]["node"]
         try:
-            slow = self.devices[device]["kind"] in SLOW_KINDS
-            reply = self._exchange(node, Msg.PEEK, {"device": device}, self.SLOW_TIMEOUT_S if slow else None)
+            reply = self._exchange(node, Msg.PEEK, {"device": device})
         except NodeError as exc:        # the node knows no such stream: stop asking, and say so once
             self._dead.add(device)
             self.store.push("note", device, text=f"{device}: no live statistics from {node} ({exc})")

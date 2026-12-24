@@ -99,7 +99,7 @@ host/
     configs/bench_example.json
   pi/                       service entry point, systemd unit, setup notes
   testpc/                   agent entry point, setup notes
-  tests/                    unit and integration tests (89 tests)
+  tests/                    unit and integration tests (99 tests)
 firmware/teensy/rig_node/   logger firmware, version 1
     rk_core.h               checksums, SHA-256, COBS frames, JSON reader (no hardware calls)
     rk_node.h, rk_node.cpp  the node: messages, time marks, configuration, captures, run files (no hardware calls)
@@ -232,6 +232,8 @@ At 115,200 baud a byte takes 86.8 µs (*calculated*: 10 bits per byte). File dow
 During runs the Pi is the only master. Its service (`rigkit.bridge.BusService`, started by `host/pi/rig_pi.py`) opens TCP port 5485 (*assumed* port). The laptop sets `BUS_URL = "socket://<pi address>:5485"` and everything else in the notebook stays the same. The service passes one request at a time to the bus and the reply back, answers frames for its own address without using the bus, and sends time marks only between requests. A request holds the bus until its reply arrives, the client sends its next frame, or 35 s pass (captures take that long). It also polls every node's STATUS every 10 s into `status.jsonl`; a silent node costs 0.15 s of bus time per poll (both *assumed* settings).
 
 Tested on one computer with simulated Teensy nodes behind the service and the client connecting through TCP (`host/tests/test_pi_service.py`). Not yet run on the Pi.
+
+**Temperature probes on the Pi.** A DS18B20 needs up to 750 ms for a 12-bit conversion (*documented*: datasheet in `datasheets/ds18b20/`), and reading a probe's `w1_slave` entry starts a conversion and waits for it. The Pi node therefore never reads a probe while answering a request. A background reader (`onewire.TempReader`) makes one pass per second and keeps the newest values; PEEK, captures and the run log take them from there, so a request is answered at once. Where the Linux driver offers it (`therm_bulk_read`, *documented* for Linux 5.8 and later in the kernel's `w1_therm` text), one command starts the conversion on every probe of the bus together, the pass takes one conversion time however many probes there are, and all probes of a pass carry the same time stamp. Without it the reader falls back to one probe after another, a pass then takes one conversion time per probe (about 2.3 s for three, *calculated*), and each reading carries its own stamp. The `onewire_scan` self-test reports which method is in use and how long the last pass took. Tested with pretend 1-Wire trees of both kinds, and with probe reads slowed to 0.4 s each: the node still answers within 0.1 s. Which method the Pi's kernel gives is to be confirmed on the Pi.
 
 ### 7.5 Heartbeats and link status
 
@@ -522,7 +524,8 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Shown | Source | Default period |
 | --- | --- | --- |
 | Per logger: state, dropped samples, frame and card errors, time marks held, free storage and the time it lasts | STATUS | 1 s |
-| Per sensor: mean, RMS, minimum, maximum of the newest block, as moving plots (RMS, mean or range) and as a table | PEEK | 1 s; 10 s for temperature probes |
+| Per sensor: mean, RMS, minimum, maximum of the newest block, as moving plots (RMS, mean or range) and as a table | PEEK | 1 s; 2 s for temperature probes, which have one new reading a second |
+| Links: the rows of the link-status board (heartbeats between laptop, Pi and test PC) | `heartbeat.Board` sources | 1 s |
 | Test PC: GPU temperature, power, load, memory and link; processor load; free memory; load-job counts | Agent call `live`: the newest line of its GPU and counter logs | 1 s |
 | Laptop: free space in the session folder | Operating system | 2 s |
 | Cameras: live picture with tags outlined; tag movement in pixels as a plot | `camera.CameraFeed` | Every third frame for tags |
@@ -534,7 +537,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 
 - The collector only reads: STATUS and PEEK on the bus, one call on the test PC. During a run a node answers PEEK from the block it has just written, without touching the sensor.
 - One exchange at a time holds the bus (`Bus.lock`). A poll that finds the bus in use by a notebook cell is skipped, not queued.
-- A poll is sent once, with a 1 s wait and no retry (3 s for temperature probes, whose reading takes about a second; both *assumed*). A logger that does not answer is asked again every 5 s (*assumed*), and its sensors wait until it answers.
+- A poll is sent once, with a 1 s wait and no retry (*assumed*). A logger that does not answer is asked again every 5 s (*assumed*), and its sensors wait until it answers.
 - When the collector's own share of bus time over the last 5 s passes a limit (50 %, *assumed*), sensor polls are skipped and only status continues.
 - The test PC is polled on its own thread with a 2 s wait (*assumed*), so a test PC that hangs does not delay the bus polls.
 - The page fetches events by number a few times a second; a slow or closed browser has no effect on the collector.
@@ -547,7 +550,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 
 **Replay.** From a session folder: run files (`*.rkr`) are read block by block (`runfile.scan_run`), so their size does not matter, and each sensor gets the same statistics as live plus a waveform reduced to 200 Hz by averaging and an amplitude spectrum (RMS per line, Hann window over the newest 8,192 samples, shown in logarithmic bins that keep the largest line). The test PC's GPU and counter logs and the recorded `live.jsonl` supply the rest; a sensor whose run file is not in the folder is shown from the statistics recorded live. Speed (0.25 to 60 times), pause and restart are on the page. The test PC's logs carry its local time: give its offset from UTC (`testpc_utc_offset_s`).
 
-**Not yet run on hardware.** All of this is tested against simulated nodes, the firmware's node code built for a PC, synthetic camera frames and written log files. On the rig, check first: PEEK and STATUS during a real two-hour run with no flagged blocks; the cost of polling the temperature probes through the Pi (each reading blocks the Pi's node for about a second); the page under Windows with WinPython.
+**Not yet run on hardware.** All of this is tested against simulated nodes, the firmware's node code built for a PC, synthetic camera frames and written log files. On the rig, check first: PEEK and STATUS during a real two-hour run with no flagged blocks; that the Pi's `onewire_scan` self-test reports the read method `bulk` (section 7.4); the page under Windows with WinPython.
 
 **Planned: reduced live signal from the loggers.** Statistics once a second show that a sensor is alive and how strong the vibration is, but not the motion itself. A further message would let a node send, for chosen sensors, samples reduced to a low rate and band levels, computed in the main loop at lower priority than writing. It is to be switchable per sensor and with its rate changeable during a run, through the same settings as above, and off by default. On an *assumed* budget of a quarter of the bus at 115,200 baud (about 2.9 kB/s, *calculated*), three axes of one accelerometer at 100 samples per second in 16 bits are 600 bytes/s (*calculated*), so three accelerometers fit, with nothing to spare for sound. The risk is processor time on the vibration logger (section 11); it has to be shown on the bench that switching it on does not add dropped samples. The page already draws waveform and spectrum events when they arrive (replay sends them), so no display work is needed.
 
@@ -597,7 +600,7 @@ To decide: camera model and interface, which computer records them, lighting ins
 | Camera checks | Yes | Synthetic frames | No |
 | Frames, placement drawing, condition log, band split, gravity removal, GPS track | Yes | 10 tests | No real placement or log yet |
 | Analysis (`analysis/`) beyond quick looks | No | | |
-| Live collector, dashboard page, replay | Version 1 | 18 tests: simulated nodes, the firmware's node code during a run, a silent test PC, recorded files | No |
+| Live collector, dashboard page, replay | Version 1 | 19 tests: simulated nodes, the firmware's node code during a run, a silent test PC, recorded files | No |
 | Camera feed and recording with read-time stamps | Version 1 | Synthetic frames | No |
 | Reduced live signal from the loggers (section 13.1) | No | | |
 | Faster bulk path for Teensy data | No | | |

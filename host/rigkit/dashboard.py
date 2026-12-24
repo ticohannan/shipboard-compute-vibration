@@ -181,20 +181,20 @@ def camera_feeds(cfg: dict, lib, store=None, simulate: bool = False, record_fold
     return feeds
 
 
-def start_live(rig, folder, testpc=None, cameras: bool = False, record_video: bool = False, title: str | None = None,
+def start_live(rig, folder, testpc=None, links=None, cameras: bool = False, record_video: bool = False, title: str | None = None,
                host: str = "127.0.0.1", port: int = 8050, remote_control: bool = False, **settings) -> LiveSession:
     """Start the collector, the camera feeds and the page for a session folder.
 
     Events are also written to ``<folder>/live.jsonl``. ``settings`` are the collector's
     (``stats_period_s=2`` and so on) and can be changed later with ``.set(...)`` or from the page.
-    ``cameras=True`` needs OpenCV; ``record_video=True`` also writes ``<folder>/video/<camera>.avi``
+    ``links`` is a ``rigkit.heartbeat.Board`` whose rows the page then shows. ``cameras=True`` needs OpenCV; ``record_video=True`` also writes ``<folder>/video/<camera>.avi``
     with a time for every frame.
     """
     from . import live
 
     folder = Path(folder)
     store = live.LiveStore(log_path=folder / "live.jsonl")
-    collector = live.Collector(rig, store, testpc=testpc, folder=folder, settings=settings or None)
+    collector = live.Collector(rig, store, testpc=testpc, folder=folder, settings=settings or None, links=links)
     feeds = []
     if cameras:
         video = folder / "video" if record_video else None

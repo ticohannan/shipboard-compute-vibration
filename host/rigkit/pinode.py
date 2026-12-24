@@ -107,6 +107,8 @@ class LinuxNode(Node):
         self._run_lock = threading.Lock()
         self._writer: RunWriter | None = None
         self._run_file = None
+        self._temps: onewire.TempReader | None = None
+        self._run_names: dict[str, int] = {}     # Linux probe name -> stream index, while a run records
         stored = self.data_dir / "node.json"
         if stored.exists():
             self._apply(stored.read_bytes())
@@ -180,24 +182,36 @@ class LinuxNode(Node):
                 out[dev_id] = free.pop(0)
         return out
 
-    def _read_temp(self, linux_name: str) -> float:
-        try:
-            result = onewire.parse_w1_slave((self.w1_root / linux_name / "w1_slave").read_text())
-        except OSError:
-            return float("nan")
-        return result["temp_c"] if result["temp_c"] is not None and not result["note"] else float("nan")
+    def temp_reader(self) -> onewire.TempReader:
+        """The background probe reader, started on first use. It reads all probes once a second and keeps
+        the newest values, so PEEK, captures and the run log never wait for a conversion themselves."""
+        if self._temps is None:
+            self._temps = onewire.TempReader(self.w1_root, lambda: list(self._probe_names().values()), self.local_us,
+                                             period_s=1.0, on_pass=self._on_temps).start()
+        return self._temps
+
+    def close(self) -> None:
+        if self._temps is not None:
+            self._temps.stop()
+            self._temps = None
 
     def acquire(self, device_id: str, seconds: float):
+        """The newest reading at once; for more than a second, one reading per pass of the reader."""
         name = self._probe_names().get(device_id)
+        reader = self.temp_reader()
         n = max(int(round(seconds)), 1)
-        values = []
+        values, t0_us = [], self.local_us()
+        seen = reader.wait_pass(0, timeout=5.0)        # only the very first call after start-up waits
         for k in range(n):
-            t0 = time.monotonic()
-            values.append(self._read_temp(name) if name else float("nan"))
+            stamp, value = reader.latest.get(name, (self.local_us(), None))
+            if k == 0:
+                t0_us = stamp
+            values.append(float("nan") if value is None else value)
             if k + 1 < n:
-                time.sleep(max(0.0, 1.0 - (time.monotonic() - t0)))
+                seen = reader.wait_pass(seen, timeout=5.0)
         header = {"device": device_id, "rate_hz": 1.0, "channels": ["temp_c"], "dtype": "float32", "scale": 1.0,
-                  "unit": "degC", "t0_local_us": self.local_us(), "node": self.name, "w1_name": name}
+                  "unit": "degC", "t0_local_us": t0_us, "node": self.name, "w1_name": name,
+                  "read_method": reader.method}
         return header, np.array(values, dtype="float32").reshape(-1, 1)
 
     # ---- self-tests ------------------------------------------------------------------
@@ -205,8 +219,11 @@ class LinuxNode(Node):
         test = args["test"]
         if test == "onewire_scan":
             readings = onewire.read_all(self.w1_root)
+            reader = self.temp_reader()
+            reader.wait_pass(0, timeout=5.0)
             return {"roms": [r["device"] for r in readings], "readings": readings,
-                    "assigned": self._probe_names()}
+                    "assigned": self._probe_names(), "read_method": reader.method,
+                    "pass_s": round(reader.pass_s, 3)}
         if test == "pps":
             first = parse_pps_assert(self.pps_path.read_text()) if self.pps_path.exists() else None
             if first is None:
@@ -249,23 +266,33 @@ class LinuxNode(Node):
                                  extra={"part": 0, "clock": "local_us (CLOCK_MONOTONIC)"})
         for local, utc in self._pairs:
             self._writer.time_pair(local, utc)
+        names = self._probe_names()
+        self._run_names = {names[d]: i for i, d in enumerate(self.devices) if d in names}
+        self.temp_reader()
         self._run_stop.clear()
         self._run_thread = threading.Thread(target=self._run_loop, daemon=True)
         self._run_thread.start()
+
+    def _on_temps(self, readings: dict) -> None:
+        """Called by the probe reader after every pass: during a run, each reading becomes one block."""
+        if self.state != "running" or (self.start_utc_ns and time.time_ns() < self.start_utc_ns):
+            return
+        with self._run_lock:
+            if self._writer is None:
+                return
+            for name, (stamp, value) in readings.items():
+                if name in self._run_names:
+                    bad = value is None
+                    self._writer.samples(self._run_names[name], stamp,
+                                         np.array([[float("nan") if bad else value]], dtype="float32"),
+                                         flags=2 if bad else 0)
 
     def _run_loop(self) -> None:
         wait = (self.start_utc_ns - time.time_ns()) / 1e9 if self.start_utc_ns else 0
         if wait > 0 and self._run_stop.wait(wait):
             return
-        names = self._probe_names()
-        while not self._run_stop.is_set():
+        while not self._run_stop.is_set():       # temperatures arrive through _on_temps
             t0 = time.monotonic()
-            for i, dev_id in enumerate(self.devices):
-                stamp = self.local_us()
-                value = self._read_temp(names[dev_id]) if dev_id in names else float("nan")
-                with self._run_lock:
-                    self._writer.samples(i, stamp, np.array([[value]], dtype="float32"),
-                                         flags=2 if value != value else 0)
             if self.gps_reader:
                 for line in self.gps_reader(0.0):
                     with self._run_lock:

@@ -41,6 +41,7 @@ def rig(cfg, lib, tmp_path):
     yield rig
     transport.close()
     service.stop()
+    pi.close()
 
 
 def test_every_node_is_reached_through_the_door(rig):
@@ -106,3 +107,105 @@ def test_small_parsers():
     good = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47"
     assert nmea_checksum_ok(good) and not nmea_checksum_ok(good.replace("08", "09"))
     assert parse_gga(good)["has_fix"] and parse_gga("$GPRMC,1*00") is None
+
+
+def make_bulk_bus(root, millis, bulk_state=None):
+    """A pretend 1-Wire tree as Linux 5.8 and later show it: a bus master with ``therm_bulk_read`` and a
+    ``temperature`` entry per probe. Reading ``w1_slave`` here would fail, as it must not be used."""
+    (root / "w1_bus_master1").mkdir(parents=True)
+    (root / "w1_bus_master1" / "therm_bulk_read").write_text("0\n" if bulk_state is None else bulk_state)
+    for i, milli in enumerate(millis):
+        (root / f"28-00000000000{i}").mkdir()
+        (root / f"28-00000000000{i}" / "temperature").write_text(f"{milli}\n")
+
+
+def test_bulk_read_converts_all_probes_at_once(tmp_path):
+    from rigkit import onewire
+
+    make_bulk_bus(tmp_path, [21500, 22062, 85000])
+    stamps = iter(range(1000, 2000))
+    reader = onewire.TempReader(tmp_path, lambda: onewire.scan(tmp_path), lambda: next(stamps))
+    got = reader.read_pass()
+    assert (tmp_path / "w1_bus_master1" / "therm_bulk_read").read_text() == "trigger\n"   # one command for the whole bus
+    assert reader.method == "bulk"
+    assert [v for _, v in got.values()] == [21.5, 22.062, None]          # 85.000 is the power-on value: no reading
+    assert len({t for t, _ in got.values()}) == 1                        # one moment for all three probes
+    (tmp_path / "28-000000000001" / "temperature").write_text("\n")      # the driver returns nothing while converting
+    assert reader.read_pass()["28-000000000001"][1] is None
+
+
+def test_without_bulk_read_probes_are_read_one_by_one(tmp_path):
+    from rigkit import onewire
+
+    for i, milli in enumerate([21500, 22062]):
+        (tmp_path / f"28-00000000000{i}").mkdir()
+        (tmp_path / f"28-00000000000{i}" / "w1_slave").write_text(f"aa bb : crc=57 YES\naa bb t={milli}\n")
+    stamps = iter(range(1000, 2000))
+    reader = onewire.TempReader(tmp_path, lambda: onewire.scan(tmp_path), lambda: next(stamps))
+    got = reader.read_pass()
+    assert reader.method == "one by one" and [v for _, v in got.values()] == [21.5, 22.062]
+    assert len({t for t, _ in got.values()}) == 2                        # each probe converted at its own time
+
+
+def test_a_slow_probe_does_not_delay_the_pi_node(cfg, lib, tmp_path, monkeypatch):
+    """Each conversion takes 0.4 s here. The node still answers PEEK and STATUS at once, because the
+    probes are read in the background and requests are served from the newest values."""
+    import json
+
+    from rigkit import onewire
+    from rigkit.protocol import Frame
+    from rigkit.rig import node_view
+
+    w1 = tmp_path / "w1"
+    for i in range(3):
+        (w1 / f"28-00000000000{i}").mkdir(parents=True)
+        (w1 / f"28-00000000000{i}" / "w1_slave").write_text(f"aa bb : crc=57 YES\naa bb t={21000 + i}\n")
+    real = onewire.read_slave
+
+    def slow(root, name):
+        time.sleep(0.4)
+        return real(root, name)
+
+    monkeypatch.setattr(onewire, "read_slave", slow)
+    pi = LinuxNode(1, "pi", tmp_path / "data", w1_root=w1, pps_path=tmp_path / "none")
+    pi.file_write("node.json", json.dumps(node_view(cfg, "pi")).encode())
+    try:
+        def ask(mtype, obj=None):
+            t0 = time.monotonic()
+            reply = pi.handle(Frame(1, 16, 1, mtype, json.dumps(obj).encode() if obj else b""))
+            return json.loads(reply.payload[1:]), time.monotonic() - t0
+
+        first, took_first = ask(Msg.PEEK, {"device": "temp_0"})          # start-up: waits for the first pass, once
+        assert abs(first["mean"][0] - 21.0) < 1e-3 and took_first < 3.0
+        for device in ("temp_0", "temp_1", "temp_2", "temp_0"):
+            reply, took = ask(Msg.PEEK, {"device": device})
+            assert took < 0.1 and 20.9 < reply["mean"][0] < 21.1
+        assert ask(Msg.STATUS)[1] < 0.1
+        assert pi.temp_reader().method == "one by one" and pi.temp_reader().pass_s > 1.0
+    finally:
+        pi.close()
+
+
+def test_pi_run_file_holds_one_reading_per_pass_with_shared_stamps(cfg, lib, tmp_path):
+    import json
+
+    from rigkit.protocol import Frame
+    from rigkit.rig import node_view
+
+    w1 = tmp_path / "w1"
+    make_bulk_bus(w1, [21500, 22062, 23000])
+    pi = LinuxNode(1, "pi", tmp_path / "data", w1_root=w1, pps_path=tmp_path / "none")
+    pi.file_write("node.json", json.dumps(node_view(cfg, "pi")).encode())
+    pi.temp_reader().period_s = 0.1
+    try:
+        pi.handle(Frame(1, 16, 1, Msg.ARM, json.dumps({"run_id": "b1", "start_utc_ns": 0}).encode()))
+        time.sleep(0.65)
+        pi.handle(Frame(1, 16, 2, Msg.STOP, b'{"stop_utc_ns":0}'))
+        run = read_run((tmp_path / "data" / "run_b1_p000.rkr").read_bytes())
+    finally:
+        pi.close()
+    counts = [len(b) for b in run.blocks]
+    assert run.problems == [] and min(counts) >= 4 and max(counts) - min(counts) <= 1
+    n = min(counts)
+    assert [b[0] for b in run.blocks[0][:n]] == [b[0] for b in run.blocks[2][:n]]      # same stamp on every probe
+    assert abs(float(run.raw(1)[0, 0]) - 22.062) < 1e-3

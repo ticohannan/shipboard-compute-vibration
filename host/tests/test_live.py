@@ -344,3 +344,19 @@ def test_a_hung_test_pc_does_not_hold_up_the_bus_polls(rig):
     assert kinds(store, "testpc") and all(e["state"] == "NO REPLY" for e in kinds(store, "testpc"))
     vib = next(d for d, v in col.devices.items() if v["kind"] == "accelerometer")
     assert len([e for e in kinds(store, "stats") if e["key"] == vib]) >= 4      # sensors kept their own pace
+
+
+def test_link_board_rows_reach_the_store(rig):
+    from rigkit import heartbeat
+
+    answers = iter([{"utc_ns": time.time_ns()}])
+    board = heartbeat.Board()
+    board.add("LAN: something", heartbeat.Poller("LAN: something", lambda: next(answers), period_s=30))
+    try:
+        store = live.LiveStore()
+        live.Collector(rig, store, links=board).poll_once(now=0.0)
+        rows = kinds(store, "links")[0]["rows"]
+        assert rows[0]["link"] == "LAN: something" and set(rows[0]) == {"link", "state", "age_s", "detail", "simulated"}
+        assert board.states == {}                      # the board's own change log is left to the board
+    finally:
+        board.stop()

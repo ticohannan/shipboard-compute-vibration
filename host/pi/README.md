@@ -5,6 +5,7 @@
 - sends a time mark (TIME_SYNC and TIME_FOLLOWUP) every second from the system clock, which chrony holds on GPS time;
 - opens TCP port 5485, through which the orchestration laptop uses the bus (`BUS_URL = "socket://<pi address>:5485"` in the notebook);
 - answers the control-bus messages itself as node `pi` (address 1): DS18B20 probes, GPS, files, runs, self-tests `onewire_scan`, `pps`, `gps`, `chrony`, `sd_speed`;
+- reads all DS18B20 probes once a second in the background, with one conversion command for the whole bus where the kernel's 1-Wire driver has `therm_bulk_read`, so no request waits for a conversion; `onewire_scan` reports the method in use (`bulk` or `one by one`) and the time of the last pass;
 - appends every node's status to `status.jsonl` every 10 s;
 - sends a heartbeat PING every 2 s to the stations in `heartbeat_addresses` (default: 16, the orchestration laptop's adapter, which stays on the line as a listening station), writes `heartbeat answering` and `heartbeat lost` lines to `status.jsonl`, and reports the tally as self-test `bus_peers`. A station that is not on the line costs 0.15 s of bus time per heartbeat: set `"heartbeat_addresses": []` in `/etc/rig/pi.json` when the laptop's adapter is not connected.
 

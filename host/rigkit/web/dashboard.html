@@ -98,6 +98,7 @@ body.show .grid.nodes, body.show .grid.tiles { grid-template-columns: repeat(aut
   <a id="viewlink" href="?view=show" style="color:var(--ink2)">Presentation view</a>
 </div>
 <h2>Loggers</h2><div class="grid nodes" id="nodes"></div>
+<h2 id="linkh" hidden>Links</h2><div class="grid" id="links" style="grid-template-columns:1fr" hidden><div class="card"><table id="linktable"></table></div></div>
 <h2 id="pch" hidden>Computer under test</h2><div class="grid tiles" id="pc"></div>
 <h2 id="camh" hidden>Cameras</h2><div class="grid" id="cams"></div>
 <h2>Sensors</h2><div class="grid" id="sensors"></div>
@@ -289,6 +290,13 @@ function onPc(e) {
   }
 }
 
+const LINK = { ok: ["good", "\u25CF"], waiting: ["ink2", "\u25CB"], stale: ["warning", "\u25D0"], "time off": ["warning", "\u25D0"] };
+function onLinks(e) {
+  $("linkh").hidden = $("links").hidden = !e.rows.length;
+  const esc = t => String(t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  $("linktable").innerHTML = "<tr><th>Link</th><th>State</th><th>Last heard</th><th style='text-align:left'>Detail</th></tr>" + e.rows.map(r => { const st = LINK[r.state] || ["critical", "\u2716"];
+    return `<tr><td>${esc(r.link)}</td><td><span class="state"><span style="color:var(--${st[0]})">${st[1]}</span> ${esc(r.state)}</span></td><td class="mono">${r.age_s == null ? "\u2013" : r.age_s.toFixed(1) + " s ago"}</td><td style="text-align:left">${esc(r.detail)}${r.simulated ? " (simulated)" : ""}</td></tr>`; }).join("");
+}
 function fillSelect(sel, values, label, current) {
   if (sel.dataset.filled !== String(values)) { sel.innerHTML = values.map(v => `<option value="${v}">${label(v)}</option>`).join(""); sel.dataset.filled = String(values); }
   if (current != null && document.activeElement !== sel) { if (![...sel.options].some(o => +o.value === +current)) sel.add(new Option(label(current), current)); sel.value = current; }
@@ -307,7 +315,7 @@ $("pause").addEventListener("click", () => post({ paused: !settings.paused }));
 $("restart").addEventListener("click", () => post({ restart: true }));
 $("metric").addEventListener("change", () => { dirty = true; }); $("span").addEventListener("change", () => { dirty = true; });
 
-function reset() { for (const k in sensors) delete sensors[k]; $("sensors").innerHTML = ""; for (const k in nodes) delete nodes[k]; $("nodes").innerHTML = ""; pc.tiles = {}; $("pc").innerHTML = ""; charts.length = 0; }
+function reset() { for (const k in sensors) delete sensors[k]; $("sensors").innerHTML = ""; for (const k in nodes) delete nodes[k]; $("nodes").innerHTML = ""; pc.tiles = {}; $("pc").innerHTML = ""; charts.length = 0; $("linkh").hidden = $("links").hidden = true; }
 function handle(e) {
   if (e.t > 1e6) { tNow = Math.max(tNow, e.t); tFirst = Math.min(tFirst, e.t); }
   if (e.kind === "status") { const n = nodeCard(e.key); n.last = e; n.seen = e.t; }
@@ -316,6 +324,7 @@ function handle(e) {
   else if (e.kind === "spectrum") onSpectrum(e);
   else if (e.kind === "testpc") onPc(e);
   else if (e.kind === "bus") $("bus").textContent = "bus " + Math.round(100 * e.share) + " % of " + Math.round(100 * e.limit) + " % allowed" + (e.timeouts ? " \u00B7 " + e.timeouts + " timeouts" : "") + (e.skipped ? " \u00B7 " + e.skipped + " polls skipped" : "");
+  else if (e.kind === "links") onLinks(e);
   else if (e.kind === "note") note(e.t, e.text || "");
   else if (e.kind === "replay") { if (e.state === "playing") { reset(); tNow = 0; tFirst = Infinity; } $("mode").textContent = "REPLAY" + (e.state === "finished" ? " \u00B7 finished" : ""); }
 }
