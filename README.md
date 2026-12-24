@@ -51,6 +51,8 @@ git config core.hooksPath tools/hooks
 
 Changes to `main` come through pull requests from branches named `<github-username>/<topic>`. CI builds every Teensy sketch, runs the Python unit tests in `host/tests/` and runs the repository checks in `tools/ci/policy_check.sh` on each pull request and each push to `main`.
 
+This repository holds reusable code, generic procedures and example configurations. Test results, wiring as built, sensor positions and details of the hardware under test are kept elsewhere and do not belong in files, commit messages or pull requests here.
+
 ## Large files
 
 Recordings, logs and analysis output do not go in git. The pre-commit hook refuses any staged file over 25 MB. Bulk files are attached to GitHub releases, and each one is listed in a committed note with its name, size, SHA-256 and origin.
@@ -58,6 +60,10 @@ Recordings, logs and analysis output do not go in git. The pre-commit hook refus
 ## Numbers
 
 Every number in this repository is labelled as documented (with source and date), assumed, simulated or measured.
+
+## Authors
+
+Tico Hannan and McKay Roach. The commit history shows who contributed each part.
 
 ## License
 

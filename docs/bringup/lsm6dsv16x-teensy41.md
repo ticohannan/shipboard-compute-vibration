@@ -70,6 +70,6 @@ The fusion is a complementary filter with a 1 s time constant (*assumed*), so it
 
 ## 4. Measurements
 
-None yet on the Teensy. The three boards had not been wired to it as of 2026-12-21. Record here for each IMU: date, bus, WHO_AM_I, `|a|_g` flat and still, `reads_per_s` and `errors`.
+None yet on the Teensy. The three boards had not been wired to it as of 2026-12-21. Results are kept in the project's private records, not in this guide. Note for each IMU the date, bus, WHO_AM_I, `|a|_g` flat and still, `reads_per_s` and `errors`.
 
 Prepared with assistance from AI.

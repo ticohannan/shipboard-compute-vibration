@@ -62,6 +62,6 @@ None yet on the Teensy: no fix, PPS or clock error has been recorded.
 
 The same GPS board was *measured* on a Raspberry Pi 5 serial port on 2026-12-20. It sent NMEA messages but got no fix indoors without an external antenna.
 
-Record here: date, antenna and its position, time to first fix, `sats`, and `ppm` and `jitter_us` after 10 minutes with a fix.
+Results are kept in the project's private records, not in this guide. Note the date, antenna and its position, time to first fix, `sats`, and `ppm` and `jitter_us` after 10 minutes with a fix.
 
 Prepared with assistance from AI.

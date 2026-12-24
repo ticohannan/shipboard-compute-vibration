@@ -84,6 +84,6 @@ The sensor takes up to 250 ms to reach 90 % of a step [CR], so it shows average 
 
 ## 4. Measurements
 
-None yet. The sensor had not been wired as of 2026-12-21. Record here: date, sensor label, measured resistor values, zero offset, and the reading for each known load next to a reference meter.
+None yet. The sensor had not been wired as of 2026-12-21. Results are kept in the project's private records, not in this guide. Note the date, sensor label, measured resistor values, zero offset, and the reading for each known load next to a reference meter.
 
 Prepared with assistance from AI.
