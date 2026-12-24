@@ -3,7 +3,7 @@
 Test code for measuring vessel motion and machinery vibration at a desktop PC with a full-size GPU. The test PC case rides on a vessel. Two logger nodes record:
 
 1. Wave-induced vessel motion: roll, pitch, heave and slamming.
-2. Machinery vibration from engines, generators, propeller and pumps, as it reaches the PC case, the motherboard and the GPU.
+2. Machinery vibration from engines, generators, propeller and pumps, as it reaches the PC.
 
 ## Hardware
 
@@ -18,7 +18,7 @@ Test code for measuring vessel motion and machinery vibration at a desktop PC wi
 | Bus master | Raspberry Pi 5 with a Waveshare isolated RS485 HAT | RS485 |
 | Laptop link (Windows, Python) | Waveshare USB-to-UART adapter with a TTL-to-RS485 module | RS485 |
 
-Node 1 sits at the PC case, with vibration sensors at the case base, on the motherboard near the PCIe slot, and at the free end of the GPU card. Node 2 is a deck reference near the engine room.
+Node 1 sits at the PC case and reads three vibration sensors on it. Node 2 is a reference on the platform. Sensor positions are set in each experiment's configuration; those in the example are made up.
 
 Each node logs its own sensors to local microSD. RS485 carries start, stop and status only. The Pi schedules each start and stop on a GPS PPS edge so that both nodes begin and end together.
 

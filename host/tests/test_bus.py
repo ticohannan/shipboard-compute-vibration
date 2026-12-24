@@ -56,10 +56,10 @@ def test_retry_recovers_from_a_damaged_reply_and_timeout_is_reported(cfg, lib):
 
 def test_capture_download_and_crc(cfg, lib):
     rig = Rig.simulated(cfg, lib)
-    header, data = rig.capture("acc_gpu_end", 0.5)
+    header, data = rig.capture("acc_2", 0.5)
     assert header["rate_hz"] == 26667 and list(data.columns) == ["t_s", "x", "y", "z"]
     assert len(data) == 13334 and abs(data.z.mean() - 1.0) < 0.01
-    assert rig.list_files("teensy_a") == [{"name": "cap_acc_gpu_end.rkc", "size": len(rig.read_file("teensy_a", "cap_acc_gpu_end.rkc"))}]
+    assert rig.list_files("teensy_a") == [{"name": "cap_acc_2.rkc", "size": len(rig.read_file("teensy_a", "cap_acc_2.rkc"))}]
     # A byte changed on the way is caught by the CRC-32 check at the end of the download.
     node = next(n for n in rig.bus.transport.nodes if n.name == "teensy_a")
     dispatch = node._dispatch
@@ -72,7 +72,7 @@ def test_capture_download_and_crc(cfg, lib):
 
     node._dispatch = damaged
     with pytest.raises(BusError, match="CRC-32"):
-        rig.read_file("teensy_a", "cap_acc_gpu_end.rkc")
+        rig.read_file("teensy_a", "cap_acc_2.rkc")
 
 
 def test_config_push_is_confirmed_by_hash(cfg, lib):

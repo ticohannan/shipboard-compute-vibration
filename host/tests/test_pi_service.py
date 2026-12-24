@@ -49,7 +49,7 @@ def test_every_node_is_reached_through_the_door(rig):
     assert rig.ident("pi")["firmware"].startswith("rigkit linux node")
     assert rig.ident("teensy_a")["name"] == "teensy_a"
     assert rig.service.stats["local"] >= 2 and rig.service.stats["replies"] >= 3
-    header, data = rig.capture("acc_gpu_end", 0.2)             # a 32 kB file through bridge and bus
+    header, data = rig.capture("acc_2", 0.2)             # a 32 kB file through bridge and bus
     assert len(data) == 5333
 
 

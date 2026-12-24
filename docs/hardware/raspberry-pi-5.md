@@ -26,7 +26,7 @@ Sources, retrieved 2026-12-21, copies in [datasheets/raspberry-pi-5/](../../data
 
 - 2 GB is enough for the bus master role. Its $77.50 list price in the November 2026 brief matches the figure used in the bill of materials.
 - The RS485 link can be the Waveshare isolated RS485 HAT, or an XY-485 module on a Pi UART (GPIO 14 TX, GPIO 15 RX at 3.3 V; *assumed* standard header pin use, check the RP1 pin function table before wiring).
-- Operating range is 0 to 70 °C [BRIEF]: keep the Pi out of hot engine-room air and away from moisture; the brief warns against water, moisture and conductive surfaces [BRIEF].
+- Operating range is 0 to 70 °C [BRIEF]: keep the Pi out of hot air and away from moisture; the brief warns against water, moisture and conductive surfaces [BRIEF].
 - Fit the RTC battery so the Pi keeps time between runs when GPS is not yet locked.
 
 Prepared with assistance from AI.

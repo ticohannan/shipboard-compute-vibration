@@ -119,10 +119,10 @@ def test_sessions_record_changes(cfg, tmp_path):
 
     first = session.new_session(cfg, tmp_path, now=datetime(2026, 12, 22, 15, 0, 0, tzinfo=timezone.utc))
     assert first.folder.name == "20261222T150000Z_bench_example" and first.config["experiment"]["parent"] is None
-    changed = config.set_value(first.config, "devices.acc_gpu_end.settings.full_scale_g", 16)
+    changed = config.set_value(first.config, "devices.acc_2.settings.full_scale_g", 16)
     second = session.new_session(changed, tmp_path, parent=first,
                                  now=datetime(2026, 12, 22, 17, 30, 0, tzinfo=timezone.utc))
     entry = second.entries()[0]
-    assert entry["changes"] == [{"path": "devices.acc_gpu_end.settings.full_scale_g", "old": 4, "new": 16}]
+    assert entry["changes"] == [{"path": "devices.acc_2.settings.full_scale_g", "old": 4, "new": 16}]
     assert second.config["experiment"]["parent"] == config.config_hash(first.config)
     assert session.latest_session(tmp_path).folder == second.folder

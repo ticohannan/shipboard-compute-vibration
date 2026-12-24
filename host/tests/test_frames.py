@@ -19,32 +19,32 @@ def test_axis_maps_and_bad_ones():
 
 def test_device_readings_turn_into_case_and_platform_axes(cfg, lib):
     assert config.validate(cfg, lib) == []
-    # acc_motherboard stands on edge: its y arrow points up the case, its z arrow toward the right panel.
-    in_case = frames.to_frame(cfg, "acc_motherboard", [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], "case")
+    # acc_1 stands on edge: its y arrow points up the case, its z arrow toward the right panel.
+    in_case = frames.to_frame(cfg, "acc_1", [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], "case")
     assert np.allclose(in_case, [[0, 0, 1], [0, -1, 0]])
     with pytest.raises(frames.FrameUnknown, match="frames.case.rotation_deg"):
-        frames.to_frame(cfg, "acc_motherboard", [[0, 1, 0]], "platform")
+        frames.to_frame(cfg, "acc_1", [[0, 1, 0]], "platform")
     # Once the case is placed (front panel facing port, 2 m ahead of the reference point) the chain is complete.
     placed = config.set_value(cfg, "frames.case.rotation_deg", {"yaw": 90, "pitch": 0, "roll": 0})
     placed = config.set_value(placed, "frames.case.position_m", [2.0, 0.5, 1.0])
-    t = frames.device_transform(placed, "acc_gpu_end", "platform")
-    assert t["missing"] == [] and np.allclose(t["position_m"], [2.0 - 0.10, 0.5 + 0.36, 1.18])
-    assert np.allclose(frames.to_frame(placed, "acc_gpu_end", [[1, 0, 0]], "platform"), [[0, 1, 0]])  # case x is platform y
+    t = frames.device_transform(placed, "acc_2", "platform")
+    assert t["missing"] == [] and np.allclose(t["position_m"], [2.0 - 0.10, 0.5 + 0.30, 1.30])
+    assert np.allclose(frames.to_frame(placed, "acc_2", [[1, 0, 0]], "platform"), [[0, 1, 0]])  # case x is platform y
     table = frames.placement_table(placed).set_index("device")
-    assert table.loc["acc_gpu_end", "platform_axes_known"] and not table.loc["imu_1", "platform_axes_known"]
+    assert table.loc["acc_2", "platform_axes_known"] and not table.loc["imu_1", "platform_axes_known"]
     assert "devices.imu_1.mount.axes" in table.loc["imu_1", "missing"]
 
 
 def test_frame_problems_are_reported(cfg, lib):
-    bad = config.set_value(cfg, "devices.acc_gpu_end.mount.axes", {"x": "+x", "y": "+x", "z": "+z"})
-    assert any("acc_gpu_end" in p and "right-handed" in p for p in config.validate(bad, lib))
-    bad = config.set_value(cfg, "devices.acc_gpu_end.mount.frame", "rack")
+    bad = config.set_value(cfg, "devices.acc_2.mount.axes", {"x": "+x", "y": "+x", "z": "+z"})
+    assert any("acc_2" in p and "right-handed" in p for p in config.validate(bad, lib))
+    bad = config.set_value(cfg, "devices.acc_2.mount.frame", "rack")
     assert any("mount frame 'rack'" in p for p in config.validate(bad, lib))
 
 
 def test_layout_drawing(cfg, lib):
     svg = frames.layout_svg(cfg, lib)
-    assert svg.startswith("<svg") and "acc_gpu_end (accelerometer) on free end of the GPU card" in svg
+    assert svg.startswith("<svg") and "acc_2 (accelerometer) on example position 3" in svg
     assert "no position yet: imu_1" in svg and "cam_0 (camera)" in svg and "stroke-dasharray" in svg
     assert "size_m is not set" in frames.layout_svg(config.set_value(cfg, "frames.case.size_m", None), lib)
 

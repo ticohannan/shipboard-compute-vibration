@@ -34,10 +34,10 @@ def test_move_refused_on_address_clash_then_allowed_with_other_address(cfg, lib)
 
 
 def test_move_to_unused_port_checks_pin_conflicts(cfg, lib):
-    assert config.compatible_buses(cfg, lib, "acc_gpu_end") == ["teensy_a:SPI1"]
+    assert config.compatible_buses(cfg, lib, "acc_2") == ["teensy_a:SPI1"]
     # SPI1 MISO is pin 1, which the RS485 transceiver already uses as Serial1 TX.
     with pytest.raises(config.ConfigError, match="pin conflict on teensy_a pin 1"):
-        config.move_device(cfg, lib, "acc_gpu_end", "teensy_a:SPI1")
+        config.move_device(cfg, lib, "acc_2", "teensy_a:SPI1")
 
 
 def test_pin_change_rules(cfg, lib):
@@ -73,7 +73,7 @@ def test_save_load_round_trip(cfg, tmp_path):
 
 def test_drawings_follow_the_configuration(cfg, lib):
     overview = diagram.overview_svg(cfg, lib)
-    assert overview.startswith("<svg") and "acc_gpu_end" in overview and "120 Ω end" in overview
+    assert overview.startswith("<svg") and "acc_2" in overview and "120 Ω end" in overview
     assert "b_i2c0 sda (imu_0)" in diagram.pinmap_svg(cfg, lib, "teensy_b")
     moved = config.move_device(cfg, lib, "imu_0", "b_i2c1", address="0x6A")
     pins = diagram.pinmap_svg(moved, lib, "teensy_b")

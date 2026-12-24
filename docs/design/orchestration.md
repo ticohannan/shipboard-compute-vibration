@@ -6,7 +6,7 @@ Every number is labelled *documented* (with its source in this repository), *ass
 
 ## 1. Purpose
 
-A desktop PC with a full-size GPU rides on a vessel. While it runs CPU, GPU and memory load programs, sensors record the vibration that reaches the case, the motherboard and the GPU, the sound, the temperatures, the tilt and the power drawn, and two cameras inside the case watch AprilTags on the GPU, the CPU cooler, the memory and loose cables. The aim is to relate errors and performance on the PC to the motion it sees.
+A desktop PC with a full-size GPU rides on a vessel. While it runs CPU, GPU and memory load programs, sensors record the vibration that reaches it, the sound, the temperatures, the tilt and the power drawn, and two cameras watch AprilTags on parts of the PC. The aim is to relate errors and performance on the PC to the motion it sees.
 
 The orchestration software must:
 
@@ -337,7 +337,7 @@ Vibration at a component only means something with its direction: which way was 
 `frames.to_frame` turns a sensor's readings into case or platform axes. `device_transform` gives rotation and position and lists exactly which values are still missing; a missing value is not an error. Axis maps that are not right-handed are refused by validation. `layout_svg` draws the case from above and from the side with every placed device and camera sight line, and `placement_table` lists positions, axes and what is missing. The drawing below is from the example configuration, whose positions are example values.
 
 ![Placement drawing generated from the example configuration](img/placement_case.svg)
- A deck reference IMU is a device whose mount frame is `platform`.
+ A platform reference IMU is a device whose mount frame is `platform`.
 
 **Run conditions** (`rigkit/conditions.py`), one JSON-lines file per session or trial:
 
@@ -518,7 +518,7 @@ Next steps, in order: bench bring-up of `rig_node` on one Teensy with the laptop
 ## 18. Open questions
 
 1. Which Teensy reads the current transducers, and how many are there? The example assumes one on Teensy B, pin 14.
-2. Where do the three IMUs and two microphones go (positions on the case), and is there an IMU at the deck reference?
+2. Where do the three IMUs and two microphones go (positions on the case), and is there an IMU at the platform reference point?
 3. Is the ADXL375 in this experiment? It is in the parts library but not in the example or the firmware.
 4. Pi pins: is the RS485 link the HAT on UART0, and are UART4 for GPS, GPIO 18 for PPS and GPIO 4 for 1-Wire acceptable?
 5. Which stations are at the two ends of the RS485 cable (termination)? Are all transceivers the isolated Waveshare type, and do they provide fail-safe bias?
@@ -533,7 +533,7 @@ Next steps, in order: bench bring-up of `rig_node` on one Teensy with the laptop
 14. Is millisecond-level alignment between nodes enough, or is a PPS wire to each Teensy worth adding?
 15. Card size in each Teensy.
 16. After a system crash of the test PC the agent is gone: should it start with Windows and pick the run up again?
-17. Frames: which exterior corner of the case is the origin, and which sensor is the deck reference at the platform's reference point?
+17. Frames: which exterior corner of the case is the origin, and which sensor is at the platform's reference point?
 18. Heading: will a log or an instrument file be available after a trial? Until then it is typed into the condition log.
 19. Attitude for gravity removal: the IMUs give rates and accelerations; is a fused roll and pitch wanted in the firmware, or computed afterwards?
 

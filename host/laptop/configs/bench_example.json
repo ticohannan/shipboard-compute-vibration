@@ -322,13 +322,13 @@
     }
   },
   "devices": {
-    "acc_case_base": {
+    "acc_0": {
       "part": "iis3dwb",
       "bus": "a_spi",
       "pins": {
         "cs": "10"
       },
-      "location": "case base",
+      "location": "example position 1",
       "settings": {
         "full_scale_g": 4
       },
@@ -340,11 +340,11 @@
       "basis": "docs/bringup/iis3dwb-x3-teensy41.md",
       "mount": {
         "frame": "case",
-        "on": "case floor",
+        "on": "example position 1",
         "position_m": [
-          0.2,
-          0.11,
-          0.02
+          0.1,
+          0.1,
+          0.1
         ],
         "axes": {
           "x": "+x",
@@ -354,13 +354,13 @@
         "basis": "example value, not measured"
       }
     },
-    "acc_motherboard": {
+    "acc_1": {
       "part": "iis3dwb",
       "bus": "a_spi",
       "pins": {
         "cs": "9"
       },
-      "location": "motherboard near the PCIe slot",
+      "location": "example position 2",
       "settings": {
         "full_scale_g": 4
       },
@@ -372,10 +372,10 @@
       "basis": "docs/bringup/iis3dwb-x3-teensy41.md",
       "mount": {
         "frame": "case",
-        "on": "motherboard near the PCIe slot",
+        "on": "example position 2",
         "position_m": [
-          0.22,
-          0.03,
+          0.2,
+          0.1,
           0.2
         ],
         "axes": {
@@ -386,13 +386,13 @@
         "basis": "example value, not measured"
       }
     },
-    "acc_gpu_end": {
+    "acc_2": {
       "part": "iis3dwb",
       "bus": "a_spi",
       "pins": {
         "cs": "6"
       },
-      "location": "free end of the GPU card",
+      "location": "example position 3",
       "settings": {
         "full_scale_g": 4
       },
@@ -404,11 +404,11 @@
       "basis": "docs/bringup/iis3dwb-x3-teensy41.md",
       "mount": {
         "frame": "case",
-        "on": "free end of the GPU card",
+        "on": "example position 3",
         "position_m": [
-          0.36,
+          0.3,
           0.1,
-          0.18
+          0.3
         ],
         "axes": {
           "x": "+x",
@@ -422,7 +422,7 @@
       "part": "lsm6dsv16x",
       "bus": "b_i2c0",
       "address": "0x6B",
-      "location": "case floor",
+      "location": "example position 4",
       "settings": {
         "accel_full_scale_g": 4,
         "gyro_full_scale_dps": 500,
@@ -436,11 +436,11 @@
       "basis": "docs/bringup/lsm6dsv16x-teensy41.md",
       "mount": {
         "frame": "case",
-        "on": "case floor",
+        "on": "example position 4",
         "position_m": [
           0.1,
-          0.11,
-          0.02
+          0.05,
+          0.1
         ],
         "axes": {
           "x": "+x",
@@ -454,7 +454,7 @@
       "part": "lsm6dsv16x",
       "bus": "b_i2c1",
       "address": "0x6B",
-      "location": "GPU card",
+      "location": "example position 5",
       "settings": {
         "accel_full_scale_g": 4,
         "gyro_full_scale_dps": 500,
@@ -468,7 +468,7 @@
       "basis": "docs/bringup/lsm6dsv16x-teensy41.md",
       "mount": {
         "frame": "case",
-        "on": "GPU card",
+        "on": "example position 5",
         "position_m": null,
         "axes": null,
         "basis": "example value, not measured"
@@ -636,7 +636,7 @@
     "cam_0": {
       "part": "usb_camera",
       "bus": "laptop_usb",
-      "location": "inside the test PC case",
+      "location": "example position 6",
       "index": 0,
       "settings": {
         "width": 1280,
@@ -649,25 +649,25 @@
       "basis": "assumed",
       "mount": {
         "frame": "case",
-        "on": "case roof, looking down at the GPU",
+        "on": "example position 6",
         "position_m": [
-          0.3,
-          0.11,
-          0.45
+          0.4,
+          0.17,
+          0.4
         ],
         "axes": null,
         "basis": "example value, not measured",
         "look_at_m": [
-          0.3,
+          0.2,
           0.1,
-          0.18
+          0.2
         ]
       }
     },
     "cam_1": {
       "part": "usb_camera",
       "bus": "laptop_usb",
-      "location": "inside the test PC case",
+      "location": "example position 7",
       "index": 1,
       "settings": {
         "width": 1280,
@@ -680,18 +680,18 @@
       "basis": "assumed",
       "mount": {
         "frame": "case",
-        "on": "front panel, looking back along the GPU",
+        "on": "example position 7",
         "position_m": [
-          0.43,
-          0.16,
-          0.22
+          0.4,
+          0.05,
+          0.1
         ],
         "axes": null,
         "basis": "example value, not measured",
         "look_at_m": [
+          0.2,
           0.1,
-          0.1,
-          0.18
+          0.2
         ]
       }
     }

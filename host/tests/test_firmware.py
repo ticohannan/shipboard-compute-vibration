@@ -86,16 +86,16 @@ def test_config_push_builds_the_stream_table_and_survives_restart(rig, emulator)
 
 def test_capture_peek_and_file_services(rig):
     rig.push_config("teensy_a")
-    header, data = rig.capture("acc_gpu_end", 0.5)
+    header, data = rig.capture("acc_2", 0.5)
     assert header["rate_hz"] == 26667 and header["node"] == "teensy_a" and abs(len(data) - 13334) <= 1
     assert abs(data.z.mean() - 1.0) < 0.001 and 0.013 < data.x.std() < 0.015     # 20 mg sine: 14.1 mg RMS
-    peek = rig.peek("acc_case_base")
+    peek = rig.peek("acc_0")
     assert peek["channels"] == ["x", "y", "z"] and abs(peek["mean"][2] - 1.0) < 0.001 and peek["n"] > 1000
     names = [f["name"] for f in rig.list_files("teensy_a")]
-    assert names == ["cap_acc_gpu_end.rkc", "node.json"]
-    rig.bus.request(2, Msg.FILE_DELETE, b"cap_acc_gpu_end.rkc")
+    assert names == ["cap_acc_2.rkc", "node.json"]
+    rig.bus.request(2, Msg.FILE_DELETE, b"cap_acc_2.rkc")
     with pytest.raises(NodeError, match="not found"):
-        rig.bus.request(2, Msg.FILE_INFO, b"cap_acc_gpu_end.rkc")
+        rig.bus.request(2, Msg.FILE_INFO, b"cap_acc_2.rkc")
     with pytest.raises(NodeError, match="not found"):
         rig.bus.request_json(2, Msg.CAPTURE, {"device": "imu_0", "duration_ms": 10})   # imu_0 is on the other node
 
@@ -119,9 +119,9 @@ def test_run_writes_a_readable_run_file_in_parts(rig):
     time.sleep(0.5)
     status = rig.bus.request_json(2, Msg.STATUS)
     assert status["state"] == "running" and status["run_id"] == "t1" and not status["start_unsynced"]
-    assert rig.peek("acc_motherboard")["n"] > 0          # statistics come from the run's own blocks
+    assert rig.peek("acc_1")["n"] > 0          # statistics come from the run's own blocks
     with pytest.raises(NodeError, match="busy"):
-        rig.bus.request_json(2, Msg.CAPTURE, {"device": "acc_gpu_end", "duration_ms": 10})
+        rig.bus.request_json(2, Msg.CAPTURE, {"device": "acc_2", "duration_ms": 10})
     rig.time_sync(count=2, interval_s=0.05)
     time.sleep(1.0)
     rig.bus.request_json(2, Msg.STOP, {"stop_utc_ns": 0})
@@ -135,13 +135,13 @@ def test_run_writes_a_readable_run_file_in_parts(rig):
         assert run.problems == [] and run.header["part"] == i and run.header["run_id"] == "t1"
         assert run.end["last_part"] == (i == len(parts) - 1)
         summary = run.summary()
-        assert list(summary.device) == ["acc_case_base", "acc_gpu_end", "acc_motherboard"]   # the pushed configuration is key-sorted
+        assert list(summary.device) == ["acc_0", "acc_1", "acc_2"]   # the pushed configuration is key-sorted
         assert summary.seq_gaps.sum() == (0 if i == 0 else 3)      # numbering carries on across parts
         total += int(summary.samples[0])
     assert 0.9 * 26667 * 1.2 < total < 26667 * 4.0                 # 1.2 s or more of data, with slack for a slow computer
     first = read_run((rig.folder / "teensy_a" / parts[0]).read_bytes())
     assert len(first.time_pairs) >= 3 and first.header["config_sha256"] == rig.node_config_hash("teensy_a")
-    frame = first.frame("acc_gpu_end")
+    frame = first.frame("acc_2")
     assert "utc" in frame and abs(frame.z.mean() - 1.0) < 0.001
     assert abs(first.summary().measured_rate_hz[0] - 26667) < 150
     # Sample times in UTC start at the agreed start time (placed with few early pairs, on a shared computer: allow 100 ms).
