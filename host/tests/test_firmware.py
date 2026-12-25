@@ -473,3 +473,10 @@ def test_python_node_rejects_edges_that_come_too_soon():
     assert status["pps_pin"] == 3 and status["pps_edges"] == 3 and status["pps_rejected"] == 2
     assert node._pps_recent == [1_000_000, 2_000_000, 3_000_000]
 
+
+def test_config_note_names_a_fresh_node_and_another_configuration(rig):
+    assert "run section 11.3 first" in rig.config_note("teensy_a")
+    rig.push_config("teensy_a")
+    assert rig.config_note("teensy_a") == ""
+    rig.cfg["experiment"]["name"] += " changed"
+    assert "another configuration" in rig.config_note("teensy_a")

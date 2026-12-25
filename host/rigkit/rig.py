@@ -93,6 +93,20 @@ class Rig:
                 rows.append({"node": node, "address": self.addresses[node], "reply": False, "round_trip_ms": None})
         return pd.DataFrame(rows)
 
+    def answering(self) -> list[str]:
+        """The other stations that answer a ping now; names the ones that do not. For the cells that ask every
+        node something, so that a bench without the Pi needs no edits."""
+        nodes, silent = [], []
+        for node in self.remote_nodes():
+            try:
+                self.bus.ping(self.addresses[node])
+                nodes.append(node)
+            except BusError:
+                silent.append(node)
+        if silent:
+            print("No reply, left out: " + ", ".join(silent))
+        return nodes
+
     def throughput(self, node: str, payload_len: int = 512, count: int = 50) -> dict:
         return {"node": node, "simulated": self.is_simulated,
                 **self.bus.throughput(self.addresses[node], payload_len, count)}
@@ -113,6 +127,14 @@ class Rig:
 
     def selftest(self, node: str, test: str, timeout: float = 30.0, **args) -> dict:
         return self.bus.request_json(self.addresses[node], Msg.SELFTEST, {"test": test, **args}, timeout=timeout)
+
+    def config_note(self, node: str) -> str:
+        """Why a node's self-tests may not match this configuration: it holds none, or another one. Empty when it
+        holds this one. The self-tests look only at the devices in the configuration stored on the node."""
+        held = self.node_config_hash(node)
+        if held is None:
+            return "" if self.is_simulated else "no configuration on this node yet, so it tests nothing: run section 11.3 first"
+        return "" if held == self._node_text(node)[1] else "the node holds another configuration than this notebook: run section 11.3"
 
     # ---- data ---------------------------------------------------------------------
     def peek(self, device_id: str) -> dict:
@@ -175,14 +197,18 @@ class Rig:
         return bytes(data)
 
     # ---- configuration on the nodes -----------------------------------------------
-    def push_config(self, node: str, chunk: int = 900) -> str:
+    def _node_text(self, node: str) -> tuple[bytes, str]:
+        """The configuration text a node is sent, and its SHA-256."""
         text = json.dumps(node_view(self.cfg, node), sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return text, hashlib.sha256(text).hexdigest()
+
+    def push_config(self, node: str, chunk: int = 900) -> str:
+        text, digest = self._node_text(node)
         addr = self.addresses[node]
         for offset in range(0, len(text), chunk):
             self.bus.request(addr, Msg.CONFIG_PUT, struct.pack("<I", offset) + text[offset:offset + chunk])
-        digest = hashlib.sha256(text)
-        self.bus.request(addr, Msg.CONFIG_COMMIT, digest.digest())
-        return digest.hexdigest()
+        self.bus.request(addr, Msg.CONFIG_COMMIT, bytes.fromhex(digest))
+        return digest
 
     def node_config_hash(self, node: str) -> str | None:
         return self.bus.request_json(self.addresses[node], Msg.CONFIG_HASH)["sha256"]
