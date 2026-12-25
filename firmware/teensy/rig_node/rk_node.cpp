@@ -900,26 +900,42 @@ int Node::peek(const char *device) {
 }
 
 // Self-test "bus_speed": run every stream alone for half a second and report the samples per second
-// that arrive, and how many reads were flagged as lost or failed.
+// that arrive, and how many reads were flagged as lost or failed. Samples come in bursts (one per sampling
+// tick or audio block), and a sensor's FIFO already holds some when the stream starts. So the first 50 ms are
+// thrown away, and the rate is taken from one burst to a later one, not over a window cut at any instant.
 int Node::busSpeed() {
   int o = snprintf((char *)out_ + 1, MAX_PAYLOAD, "{\"test\":\"bus_speed\",\"reads_per_s\":{");
   uint32_t errors = 0;
   for (int i = 0; i < hal_.streamCount() && i < MAX_STREAMS; i++) {
     const StreamInfo &s = hal_.stream(i);
-    uint32_t count = 0;
+    uint32_t perSecond = 0;
     if (hal_.streamStart(i)) {
-      uint64_t t0 = hal_.micros64(), tFirst;
+      const uint64_t settleUs = 50000, windowUs = 500000;
+      uint64_t t0 = hal_.micros64(), now = t0, firstUs = 0, lastUs = 0, tFirst;
+      uint32_t count = 0, upToLast = 0, bursts = 0;  // upToLast: samples between the first burst and the latest
       uint16_t flags;
-      while (hal_.micros64() - t0 < 500000) {
+      bool newBurst = true;
+      while ((now = hal_.micros64()) - t0 < settleUs + windowUs) {
         int n = hal_.streamRead(i, block_, BLOCK_BYTES / s.sampleBytes, &tFirst, &flags);
-        if (n > 0) { count += (uint32_t)n; if (flags) errors++; } else hal_.idle();
+        if (n <= 0) { newBurst = true; hal_.idle(); continue; }
+        if (now - t0 < settleUs) { newBurst = false; continue; }
+        if (flags) errors++;
+        if (newBurst) {
+          if (bursts++ == 0) firstUs = now;
+          upToLast = count;
+          lastUs = now;
+          newBurst = false;
+        }
+        if (bursts) count += (uint32_t)n;
       }
       hal_.streamStop(i);
+      // A burst's samples were taken before it arrived, so the ones up to the latest burst's start span the time.
+      if (bursts > 1) perSecond = (uint32_t)((double)upToLast * 1e6 / (double)(lastUs - firstUs) + 0.5);
     } else {
       errors++;
     }
     o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "%s\"%s\":%lu", i ? "," : "", s.device,
-                  (unsigned long)count * 2);
+                  (unsigned long)perSecond);
   }
   o += snprintf((char *)out_ + 1 + o, (size_t)(MAX_PAYLOAD - o), "},\"errors\":%lu}", (unsigned long)errors);
   return o;

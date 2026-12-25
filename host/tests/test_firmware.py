@@ -100,6 +100,16 @@ def test_capture_peek_and_file_services(rig):
         rig.bus.request_json(2, Msg.CAPTURE, {"device": "imu_0", "duration_ms": 10})   # imu_0 is on the other node
 
 
+def test_bus_speed_gives_the_rate_of_each_stream(rig):
+    nominal = {"iis3dwb": 26667, "lsm6dsv16x": 200, "ics43434": 44118, "cr4110": 20}  # rk_parts.h
+    for node in ("teensy_a", "teensy_b"):
+        rig.push_config(node)
+        result = rig.selftest(node, "bus_speed")
+        assert result["errors"] == 0 and result["reads_per_s"]
+        for device, rate in result["reads_per_s"].items():
+            assert rate == pytest.approx(nominal[rig.cfg["devices"][device]["part"]], rel=0.01), device
+
+
 def test_time_marks_and_clock_fit(rig):
     rig.time_sync(count=12, interval_s=0.1)
     for node, ppm in [("teensy_a", 30), ("teensy_b", -15)]:
