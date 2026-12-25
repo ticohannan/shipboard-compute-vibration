@@ -46,8 +46,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install ngspice
+        run: sudo apt-get update && sudo apt-get install -y ngspice
       - name: Install packages
-        run: pip install numpy scipy pandas matplotlib ipywidgets pyserial opencv-python-headless pytest git+https://github.com/ticohannan/open-servo-shaker@1432e2bdc0ba798a8c1d4fc681f785f244fed806
+        run: pip install numpy scipy pandas matplotlib ipywidgets pyserial opencv-python-headless pytest git+https://github.com/ticohannan/open-servo-shaker@1432e2bdc0ba798a8c1d4fc681f785f244fed806 git+https://github.com/ticohannan/open-wiring-model@03a45bc54e5143f7a0f0c78b29820b314bc504da
       - name: Unit tests
         run: python -m pytest host/tests -q
 

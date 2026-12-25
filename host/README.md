@@ -26,6 +26,8 @@ Section 13 goes on to get the data off the loggers with a SHA-256 and block chec
 
 Without a shaker, section 8.5 checks sensors and cameras against an arm swung by a servo (`rigkit.swingarm`, which needs the package `servoshaker` from [open-servo-shaker](https://github.com/ticohannan/open-servo-shaker), where the arm and its firmware live); section 9.1 switches the lights for the tags and the loggers' sync LEDs, which tie the cameras' clocks to the loggers'.
 
+Board and system drawings, link checks and ngspice decks from a configuration: `python -m rigkit.wiring config.json out_folder [--proposals folder]` (`rigkit.wiring`, which needs the package `wiremodel` from [open-wiring-model](https://github.com/ticohannan/open-wiring-model); guide in `docs/bringup/wiring-model.md`).
+
 What a session folder holds after that, beside the configuration and the log: `cards/<logger>/` (run files), `offload.json`, `live.jsonl`, `quality.json`, `quality.html`, `report.html`, `catalogue.json`, and in practice mode `faults.jsonl`.
 
 The notebook finds `rigkit` by its folder, so nothing needs installing. To use `rigkit` from another project, run `pip install -e host` or copy the `rigkit` folder.
