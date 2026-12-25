@@ -114,3 +114,15 @@ def test_proposals_are_applied_described_and_checked(cfg, tmp_path):
     out = tmp_path / "out"
     assert wiring.main([str(EXAMPLE), str(out), "--proposals", str(folder), "--no-sim"]) == 1
     assert "Conflict" in (out / "changes.md").read_text(encoding="utf-8")
+
+
+def test_with_ngspice_the_build_adds_simulated_figures_and_plots(cfg, tmp_path):
+    from wiremodel import ngspice
+    if not ngspice.find():
+        pytest.skip("ngspice not installed")
+    made = wiring.build(cfg, tmp_path)
+    assert "waves-rs485.svg" in made and "waves-pulse_gps.svg" in made
+    res = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    feed = res["links"]["feed_teensy_b"]
+    assert feed["simulated"]["typ"]["ran"]
+    assert feed["simulated"]["typ"]["values"]["v_peak"] == pytest.approx(feed["typ"]["v_peak"], abs=0.02)

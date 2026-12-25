@@ -6,7 +6,7 @@ A configuration already says which pin goes where. With a few more entries it al
 - a drawing of each board: the controller's pins and every part wired to them;
 - a drawing of each modelled link, with every electrical quantity and its label;
 - checks on each link, with the unknown quantities allowed to move over their ranges, and a list of which unknowns to measure first;
-- ngspice decks for the same circuits.
+- ngspice decks for the same circuits and, when ngspice is installed, plots of the voltages they give.
 
 The models are in a separate package, `wiremodel` ([open-wiring-model](https://github.com/ticohannan/open-wiring-model)); its own documents describe the formulas, the decks and how to describe a module that has no schematic. This page covers its use with a rig configuration.
 
@@ -15,7 +15,7 @@ cd host
 python -m rigkit.wiring laptop/configs/bench_example.json wiring_out
 ```
 
-`wiring_out/report.md` is the place to start. Exit code 1 means a problem in the configuration or a failing check; `--strict` also counts a check that depends on an unknown, and `--report-only` counts only problems, conflicts and stale proposals (for an automatic run that should not go red over a known finding).
+`wiring_out/report.md` is the place to start. The notebook's section 3.7 does the same for the working configuration and shows the drawings and verdicts in place. Exit code 1 means a problem in the configuration or a failing check; `--strict` also counts a check that depends on an unknown, and `--report-only` counts only problems, conflicts and stale proposals (for an automatic run that should not go red over a known finding).
 
 ## Installing
 
