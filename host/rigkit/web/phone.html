@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- Copyright (c) 2026, McKay Roach. BSD 3-Clause License, see LICENSE.
+     Keeps an Android phone vibrating while rigkit.phonecal measures. Open it in Chrome on the phone. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steady vibration</title>
+<style>
+  body { font: 18px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 28rem; padding: 1.5rem; color: #1b1b1b; background: #fff; }
+  button { font: inherit; font-size: 1.4rem; width: 100%; padding: 1.2rem; border: 0; border-radius: .5rem; background: #1d5fa8; color: #fff; }
+  button.on { background: #a8321d; }
+  select { font: inherit; padding: .4rem; }
+</style>
+<h1>Steady vibration</h1>
+<p><label>Stop after <select id="seconds"><option>10<option selected>30<option>60<option>120<option>300</select> seconds</label></p>
+<p><button id="go">Start</button></p>
+<p id="say" role="status">Turn silent mode, Do Not Disturb and battery saver off first. Lay the phone down after pressing Start.</p>
+<script>
+const PIECE_MS = 5000, go = document.getElementById("go"), say = document.getElementById("say");
+let timer = null, end = 0;
+function stop(text) {
+  clearInterval(timer); timer = null;
+  if (navigator.vibrate) navigator.vibrate(0);
+  go.textContent = "Start"; go.className = ""; say.textContent = text;
+}
+function buzz() {                       // browsers cap one long buzz, so it is renewed in pieces
+  const left = end - Date.now();
+  if (left <= 0) return stop("Finished.");
+  if (!navigator.vibrate(Math.min(PIECE_MS + 200, left))) stop("The browser refused to vibrate.");
+}
+go.onclick = () => {
+  if (timer) return stop("Stopped.");
+  if (!navigator.vibrate) { say.textContent = "This browser cannot vibrate the phone. iPhones: use a long custom vibration instead (see the guide)."; return; }
+  end = Date.now() + 1000 * document.getElementById("seconds").value;
+  timer = setInterval(buzz, PIECE_MS);
+  go.textContent = "Stop"; go.className = "on"; say.textContent = "Vibrating. If you feel nothing, check the phone's vibration settings.";
+  buzz();
+};
+document.addEventListener("visibilitychange", () => { if (document.hidden && timer) stop("Stopped: the page was hidden. Keep the screen on."); });
+</script>
+</html>

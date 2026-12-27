@@ -97,6 +97,7 @@ host/
     replay.py               plays recorded run files and logs into the same store
     dashboard.py            serves the live page from the laptop; starts and stops a live or replay display
     web/dashboard.html      the page: one file, no outside resources
+    web/phone.html          keeps an Android phone vibrating for phonecal; opened on the phone
     dataset.py              a recorded session as one object: any sensor, any stretch of time, marks, test PC logs, tags
     spectral.py             averaged spectrum, spectrogram, notches, peaks, running average
     explore.py              notebook controls and pictures for spectra, of recorded and of live data
@@ -116,6 +117,7 @@ host/
     compose.py              video with the sensor traces under the camera picture
     catalogue.py            all sessions in one table
     caltrack.py             resting readings before and after, stored calibration values over time
+    phonecal.py             vibration sensors compared with a gravity-calibrated one under a phone's vibration
     swingarm.py             a sensor on a swinging arm: reads a session and hands it to the package servoshaker (optional)
   laptop/
     orchestration.ipynb     the notebook
@@ -775,6 +777,7 @@ To decide: which computer records the cameras, lighting inside the closed case, 
 - **Tilt.** Roll and pitch from the static accelerometer reading against reference angles; the table gives the error at each angle.
 - **Microphone.** Two captures, quiet and loudest expected. Digital gain brings the loud peak to 12 dB below full scale; the event threshold sits 10 dB above the quiet floor (both margins *assumed*). The ICS-43434 has fixed sensitivity, so gain here is a digital factor applied by the logger. A clipped loud capture is reported, because gain cannot fix it.
 - **Swing arm.** Without a shaker, an arm on a servo swings a sensor as a sine at a measured distance r from the shaft (the project [open-servo-shaker](https://github.com/ticohannan/open-servo-shaker) has the arm, its firmware and the formulas; `docs/bringup/servo-swing-arm.md` says how it is used here). The readings then follow from geometry: rotation rate A·2πf, r·A·(2πf)² along the direction of swing and r·(A·2πf)²/2 along the arm at twice the frequency, with gravity's share added when the shaft is horizontal. A servo does not follow its command exactly, so the reference is the inertial sensor's own gyroscope: `swingarm.check_imu` takes the real swing from the rotation rate and sets the accelerometer's readings beside what that swing and r give; `check_accelerometer` does the same for a sensor without a gyroscope, against the swing found elsewhere. A camera looking along the shaft at a tag on the arm measures the swing a third time (`tag_swing`: pivot, radius in pixels, amplitude, from centres with the lens's distortion taken out where the camera has a calibration; `tag_turn_swing`: the same swing from the tag's own turning, which needs no pivot; `tag_track`, `against_command` and `moves` keep every frame, to see what one fitted sine hides), which checks the tag tracking against a known motion, and the phase of the swing as camera and sensor saw it gives the camera's delay to a small share of a frame (`camera_offset_ms`). This is a check of scale, sign, axes and timing at a few hertz and a fraction of a g; it says nothing about the sensors at the frequencies of machinery vibration, for which gravity (six positions) and the sensors' data sheets remain the references.
+- **Phone vibration.** A vibrating phone shakes a gravity-calibrated IIS3DWB and a second one together (`phonecal`, `docs/bringup/phone-vibration-calibration.md`). The phone's level is unknown, so it is never the reference: only the ratio is used. The squared level summed over three axes does not depend on how a sensor is turned, so three directions of the phone give the second sensor's three sensitivities, and changing the two sensors' places cancels the uneven motion of the plate. This checks the sensors at 100 to 350 Hz, where gravity cannot; it gives no offset, and it does not suit an inertial sensor polled at 200 samples/s. The result is kept beside the gravity calibration.
 - **Current transducer.** First the divider check from the configured resistors (pin voltage at full scale below 3.3 V, or the cell stops). Then readings at several known loads against a reference meter and a least-squares line; gain, offset and worst error go into the configuration with the date.
 
 ## 15. Run sequence
