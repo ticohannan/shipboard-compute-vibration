@@ -62,6 +62,8 @@ def test_pulled_plug_shows_on_both_sides_and_in_the_logs(line):
     tap.connected = False
     assert wait_for(lambda: line.listener.snapshot()["state"] == "silent")
     assert wait_for(lambda: line.service.peers[16]["answering"] is False)
+    listener_log = line.folder / "listener.jsonl"      # its log is written a moment after the state changes
+    assert wait_for(lambda: "stale -> silent" in listener_log.read_text())
     view = heartbeat.master_view_link(line.bus, 1, 16, "laptop heard by pi", lost_after=1)
     assert not view.poll_once()["ok"] and view.state == "lost" and "no answer from address 16" in view.snapshot()["detail"]
     tap.connected = True
