@@ -29,6 +29,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import clocks
 from .burstjob import KERNEL_CLASS
 
 # Windows exit codes of a process the system stopped (NTSTATUS), as unsigned 32-bit.
@@ -65,7 +66,7 @@ def _job_env() -> dict:
 
 
 class BurstRunner:
-    def __init__(self, spec: dict, out_path, python: str = sys.executable, clock=time.time_ns):
+    def __init__(self, spec: dict, out_path, python: str = sys.executable, clock=clocks.time_ns):
         self.spec, self.out_path, self.python, self.clock = spec, Path(out_path), python, clock
         self.mix = spec["mix"]
         self.limits = {"cpu": 1, **spec.get("limits", {})}
@@ -84,7 +85,7 @@ class BurstRunner:
         self._job += 1
         proc = subprocess.Popen([self.python, "-m", "rigkit.burstjob", json.dumps(params)], env=_job_env(),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        return {"proc": proc, "entry": entry, "job": self._job, "start_utc_ns": self.clock(), "t0": time.monotonic()}
+        return {"proc": proc, "entry": entry, "job": self._job, "start_utc_ns": self.clock(), "t0": clocks.monotonic()}
 
     def _finish(self, job: dict, timed_out: bool = False) -> dict:
         proc = job["proc"]
@@ -93,7 +94,7 @@ class BurstRunner:
         out, err = proc.communicate()
         record = {"job": job["job"], "kernel": self.mix[job["entry"]]["kernel"], "entry": job["entry"],
                   "start_utc_ns": job["start_utc_ns"], "end_utc_ns": self.clock(),
-                  "wall_s": round(time.monotonic() - job["t0"], 4), "compute_s": None, "returncode": proc.returncode,
+                  "wall_s": round(clocks.monotonic() - job["t0"], 4), "compute_s": None, "returncode": proc.returncode,
                   "exit": describe_exit(proc.returncode), "detail": None, "stderr_tail": err[-400:] if err else ""}
         if timed_out:
             record["outcome"] = "timeout"
@@ -171,7 +172,7 @@ class BurstRunner:
         deadline = time.monotonic() + self.spec["duration_s"] if self.spec.get("duration_s") else None
         while True:
             for job in list(active):
-                timed_out = time.monotonic() - job["t0"] > self.timeout_s
+                timed_out = clocks.monotonic() - job["t0"] > self.timeout_s
                 if job["proc"].poll() is not None or timed_out:
                     active.remove(job)
                     self._write(self._finish(job, timed_out=timed_out))

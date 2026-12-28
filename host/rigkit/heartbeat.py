@@ -34,6 +34,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import clocks
 from .node import Node
 from .protocol import BROADCAST, Frame, FrameReader, Msg, Status
 
@@ -86,7 +87,7 @@ class BusListener:
 
     def __init__(self, transport, address: int, name: str = "laptop", master_address: int = 1, node: Node | None = None,
                  log_path=None, stale_after_s: float = 3.5, silent_after_s: float = 10.0, reply_delay_s: float = 0.001,
-                 log_period_s: float = 5.0, reopen=None, reopen_s: float = 2.0, clock=time.time_ns,
+                 log_period_s: float = 5.0, reopen=None, reopen_s: float = 2.0, clock=clocks.time_ns,
                  simulated: bool = False, label: str | None = None):
         self.transport, self.address, self.master_address = transport, address, master_address
         self.node = node or StationNode(address, name)
@@ -267,7 +268,7 @@ class Poller:
     """
 
     def __init__(self, label: str, poll, period_s: float = 2.0, lost_after: int = 2, log_path=None,
-                 restart_key: str | None = None, describe=None, clock=time.time_ns, simulated: bool = False, judge=None):
+                 restart_key: str | None = None, describe=None, clock=clocks.time_ns, simulated: bool = False, judge=None):
         self.label, self.poll, self.period_s, self.lost_after = label, poll, period_s, lost_after
         self.judge = judge                     # judge(answer) -> a state other than ok, or None
         self.own_row_only = False              # True: its clock is judged in its own row, no ClockCheck is added
@@ -304,11 +305,11 @@ class Poller:
 
     def poll_once(self) -> dict:
         was, event = self.state, None
-        t0_ns, t0 = self.clock(), time.monotonic()
+        t0_ns, t0 = self.clock(), clocks.monotonic()
         self.polls += 1
         try:
             reply = self.poll()
-            self.rtt_ms = round(1000 * (time.monotonic() - t0), 2)
+            self.rtt_ms = round(1000 * (clocks.monotonic() - t0), 2)
             self.last, self.error, self.fails_run, self._last_ok, self.state = reply, None, 0, time.monotonic(), OK
             if "clock_offset_ms" in reply:         # measured inside the poll, around the one exchange that matters
                 self.clock_offset_ms = reply["clock_offset_ms"]
@@ -468,7 +469,7 @@ def add_clock_checks(board: "Board", limit_ms: float = 50.0) -> list[str]:
 
 
 def node_time_link(bus, node: str, address: int, log_path=None, period_s: float = 5.0, max_mark_age_s: float = 5.0,
-                   limit_ms: float = 50.0, clock=time.time_ns, **kwargs) -> Poller:
+                   limit_ms: float = 50.0, clock=clocks.time_ns, **kwargs) -> Poller:
     """Poller that follows one logger node's time: are time marks arriving, and what UTC does the node
     hold now compared with this computer's clock.
 
@@ -515,7 +516,7 @@ def node_time_link(bus, node: str, address: int, log_path=None, period_s: float 
 
 
 def node_pps_link(bus, node: str, address: int, log_path=None, period_s: float = 5.0, max_edge_age_s: float = 2.5,
-                  limit_us: float = 2000.0, clock=time.time_ns, **kwargs) -> Poller:
+                  limit_us: float = 2000.0, clock=clocks.time_ns, **kwargs) -> Poller:
     """Poller that follows one logger node's GPS PPS input: are edges arriving once a second, and how far
     are the bus master's time marks from the edges' whole seconds.
 

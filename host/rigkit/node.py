@@ -14,11 +14,11 @@ import hashlib
 import json
 import threading
 import struct
-import time
 import zlib
 
 import numpy as np
 
+from . import clocks
 from .capture import write_capture
 from .protocol import REPLY, Frame, Msg, Status, unpack_file_read
 
@@ -50,13 +50,13 @@ class Node:
         self.part = 0             # number of the run's part file being written
         self._sync_latch: dict[int, int] = {}
         self._pairs: list[tuple[int, int]] = []
-        self._t0 = time.monotonic()
+        self._t0 = clocks.monotonic()
         self._live: dict[str, dict] = {}   # device -> reduced-signal state (see _live_reply)
         self.extra_tests: dict = {}   # self-test name -> function(args) -> result, added by the program around the node
 
     # ---- hooks for subclasses ----------------------------------------------------
     def local_us(self) -> int:
-        return int((time.monotonic() - self._t0) * 1e6)
+        return int((clocks.monotonic() - self._t0) * 1e6)
 
     def storage_free(self) -> int:
         raise NotImplementedError

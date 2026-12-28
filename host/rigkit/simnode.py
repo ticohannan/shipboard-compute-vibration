@@ -12,6 +12,7 @@ import time
 
 import numpy as np
 
+from . import clocks
 from .node import Node
 from .runfile import RunWriter
 
@@ -45,7 +46,7 @@ class SimNode(Node):
         self.load_outputs(self.devices)
         self.load_pps(self.devices)
         self.devices = {d: v for d, v in self.devices.items() if v.get("kind") not in ("output", "timing")}
-        self._pps_second = int(time.time())      # the last whole UTC second for which a pretend PPS edge was made
+        self._pps_second = int(clocks.time_s())      # the last whole UTC second for which a pretend PPS edge was made
 
     def handle(self, frame):
         if self.faults.get("silent"):
@@ -57,7 +58,7 @@ class SimNode(Node):
         stamped on this node's clock. The practice fault ``no_pps`` stops it."""
         if self.pps_pin is None:
             return
-        now_utc, now_local = time.time(), self.local_us()
+        now_utc, now_local = clocks.time_s(), self.local_us()
         latest = int(now_utc)
         if not self.faults.get("no_pps"):
             for second in range(self._pps_second + 1, latest + 1):
@@ -72,9 +73,7 @@ class SimNode(Node):
         return super().status()
 
     def local_us(self) -> int:
-        import time
-
-        elapsed = time.monotonic() - self._t0
+        elapsed = clocks.monotonic() - self._t0
         return int((elapsed * (1 + self.clock_ppm * 1e-6) + self.clock_offset_s) * 1e6)
 
     def storage_free(self) -> int:
@@ -165,9 +164,9 @@ class SimNode(Node):
             self._write_run_file(complete=False)
         if off_s:
             time.sleep(off_s)
-        self._t0 = time.monotonic()
+        self._t0 = clocks.monotonic()
         self._pairs, self._live, self._live_last = [], {}, {}
-        self.pps_edges, self.pps_rejected, self._pps_recent, self._pps_second, self.run_pps = 0, 0, [], int(time.time()), []
+        self.pps_edges, self.pps_rejected, self._pps_recent, self._pps_second, self.run_pps = 0, 0, [], int(clocks.time_s()), []
         self.state, self.run_id, self.dropped_samples = "idle", None, 0
         return self.resume_run()
 

@@ -34,12 +34,13 @@ import threading
 import time
 from pathlib import Path
 
+from . import clocks
 from .protocol import BROADCAST, REPLY, Frame, FrameError, FrameReader, Msg, wire_bytes
 
 
 class BusService:
     def __init__(self, transport, node=None, address: int = 1, baud: int = 115200, sync_period_s: float = 1.0,
-                 host: str = "0.0.0.0", port: int = 5485, reply_wait_s: float = 35.0, clock=time.time_ns):
+                 host: str = "0.0.0.0", port: int = 5485, reply_wait_s: float = 35.0, clock=clocks.time_ns):
         self.transport, self.node, self.address, self.baud = transport, node, address, baud
         self.sync_period_s, self.reply_wait_s, self.clock = sync_period_s, reply_wait_s, clock
         self._bus_lock = threading.Lock()
@@ -355,9 +356,9 @@ class BusService:
         self._heartbeats += 1
         self._seq = (self._seq + 1) & 0xFF
         raw = Frame(addr, self.address, self._seq, Msg.PING, b"hb" + struct.pack("<I", self._heartbeats)).encode()
-        t0 = time.monotonic()
+        t0 = clocks.monotonic()
         answered = bool(self.exchange(raw, wait_s=self.heartbeat_reply_wait_s))
-        self._note_peer(addr, answered, time.monotonic() - t0)
+        self._note_peer(addr, answered, clocks.monotonic() - t0)
         return answered
 
     def _heartbeat_loop(self) -> None:

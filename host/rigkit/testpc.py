@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import windiag
+from . import clocks, windiag
 from .burst import BurstRunner
 
 CALLS = {"heartbeat", "status", "live", "time_status", "session", "burst_reference", "burst_start", "burst_stop", "external_ensure", "external_stop",
@@ -70,14 +70,14 @@ def http_probe(url: str, body=None, timeout: float = 5.0) -> dict:
     """One request; returns status, seconds and the SHA-256 of the answer (for spotting changed output)."""
     data = json.dumps(body).encode("utf-8") if body is not None else None
     request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"} if data else {})
-    t0 = time.monotonic()
+    t0 = clocks.monotonic()
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             payload = response.read()
-            return {"ok": 200 <= response.status < 300, "status": response.status, "seconds": time.monotonic() - t0,
+            return {"ok": 200 <= response.status < 300, "status": response.status, "seconds": clocks.monotonic() - t0,
                     "sha256": hashlib.sha256(payload).hexdigest(), "bytes": len(payload)}
     except (urllib.error.URLError, OSError, ValueError) as exc:
-        return {"ok": False, "status": None, "seconds": time.monotonic() - t0, "error": str(exc)}
+        return {"ok": False, "status": None, "seconds": clocks.monotonic() - t0, "error": str(exc)}
 
 
 class External:
@@ -85,7 +85,7 @@ class External:
 
     def __init__(self, folder: Path, name: str, command=None, cwd=None, env=None, process_name=None,
                  health_url=None, start_timeout_s: float = 60.0, restart: bool = False, watch_s: float = 5.0,
-                 probe: dict | None = None, clock=time.time_ns):
+                 probe: dict | None = None, clock=clocks.time_ns):
         self.folder, self.name, self.command, self.cwd, self.env = folder, name, command, cwd, env or {}
         self.process_name, self.health_url = process_name, health_url
         self.start_timeout_s, self.restart, self.watch_s, self.probe, self.clock = start_timeout_s, restart, watch_s, probe, clock
@@ -163,7 +163,7 @@ class External:
 
 
 class Agent:
-    def __init__(self, root, token: str | None = None, clock=time.time_ns):
+    def __init__(self, root, token: str | None = None, clock=clocks.time_ns):
         self.root, self.token, self.clock = Path(root), token, clock
         self.root.mkdir(parents=True, exist_ok=True)
         self.folder = self.root / "unnamed"

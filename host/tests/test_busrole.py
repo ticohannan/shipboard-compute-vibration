@@ -9,7 +9,7 @@ import urllib.request
 
 import pytest
 
-from rigkit import busrole, heartbeat, portal
+from rigkit import busrole, clocks, heartbeat, portal
 from rigkit.bridge import BusService
 from rigkit.heartbeat import Board, BusListener
 from rigkit.protocol import Frame, Msg
@@ -311,7 +311,7 @@ def test_node_time_rows_follow_marks_and_notice_a_wrong_clock(practice, cfg, lib
     assert (practice.folder / "time_teensy_a.jsonl").exists()
     assert not any(isinstance(s, heartbeat.ClockCheck) and "teensy" in n for n, s in board.sources.items())
     # The same node judged from a computer whose clock is 2 s off: the row says so.
-    off = heartbeat.node_time_link(rig.bus, "teensy_a", rig.addresses["teensy_a"], clock=lambda: time.time_ns() + 2_000_000_000)
+    off = heartbeat.node_time_link(rig.bus, "teensy_a", rig.addresses["teensy_a"], clock=lambda: clocks.time_ns() + 2_000_000_000)
     assert off.poll_once()["state"] == "time off" and "-2000" in off.snapshot()["detail"][:120].replace(",", "")
     # No marks any more: lost, with the reason.
     for closer in practice.control.closers:
