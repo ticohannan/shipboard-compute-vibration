@@ -43,6 +43,14 @@ def test_every_node_answers(cfg, lib):
     assert set(rig.status_all().state) == {"idle"}
 
 
+def test_cells_that_ask_every_node_leave_out_a_silent_one(cfg, lib, capsys):
+    rig = Rig.simulated(cfg, lib)
+    assert rig.answering() == rig.remote_nodes() and capsys.readouterr().out == ""
+    rig.addresses["pi"] = 99      # nobody there
+    assert rig.answering() == [n for n in rig.remote_nodes() if n != "pi"]
+    assert "pi" in capsys.readouterr().out
+
+
 def test_retry_recovers_from_a_damaged_reply_and_timeout_is_reported(cfg, lib):
     rig = Rig.simulated(cfg, lib)
     rig.bus.transport.corrupt_next = 1
