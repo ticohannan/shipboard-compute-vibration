@@ -17,6 +17,8 @@ import time
 
 import numpy as np
 
+from . import clocks
+
 _FAMILIES = {"tag36h11": "DICT_APRILTAG_36h11", "tag25h9": "DICT_APRILTAG_25h9",
              "tag16h5": "DICT_APRILTAG_16h5", "tag36h10": "DICT_APRILTAG_36h10"}
 
@@ -310,7 +312,7 @@ class CameraFeed:
                         self.error = "camera gave no frame"
                         self._stop.wait(0.5)
                         continue
-                utc_ns = time.time_ns()
+                utc_ns = clocks.time_ns()
                 self.error = None
                 if self.record_to:
                     if writer is None:

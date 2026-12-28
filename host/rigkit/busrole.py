@@ -25,7 +25,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import heartbeat
+from . import clocks, heartbeat
 from .heartbeat import OK, Board, BusListener, Poller
 from .portal import PortalClient, advice
 from .protocol import FrameReader, Msg
@@ -51,7 +51,7 @@ class TimeMarker:
     """Sends a time mark every ``period_s`` from this computer's clock while it is the bus master,
     and reads the line between marks so that requests from another master are noticed."""
 
-    def __init__(self, bus: Bus, period_s: float = 1.0, clock=time.time_ns):
+    def __init__(self, bus: Bus, period_s: float = 1.0, clock=clocks.time_ns):
         self.bus, self.period_s, self.clock = bus, period_s, clock
         self.sent = 0
         self._stop = threading.Event()

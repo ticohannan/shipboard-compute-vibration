@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import socket
 import struct
-import time
 
 import numpy as np
+
+from . import clocks
 
 NTP_EPOCH_OFFSET = 2208988800  # seconds from 1900-01-01 to 1970-01-01
 
@@ -33,10 +34,10 @@ def sntp_query(host: str, port: int = 123, timeout: float = 2.0) -> dict:
     request = b"\x23" + 47 * b"\x00"  # LI 0, version 4, mode 3 (client)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.settimeout(timeout)
-        t1 = time.time()
+        t1 = clocks.time_s()
         s.sendto(request, (host, port))
         reply, _ = s.recvfrom(512)
-        t4 = time.time()
+        t4 = clocks.time_s()
     return parse_sntp(reply, t1, t4)
 
 

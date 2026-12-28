@@ -13,6 +13,7 @@ import struct
 import time
 import zlib
 
+from . import clocks
 from . import config as cfgmod
 from .capture import read_capture
 from .library import Library
@@ -214,7 +215,7 @@ class Rig:
         return self.bus.request_json(self.addresses[node], Msg.CONFIG_HASH)["sha256"]
 
     # ---- time ------------------------------------------------------------------------
-    def time_sync(self, count: int = 5, interval_s: float = 0.2, clock=time.time_ns) -> None:
+    def time_sync(self, count: int = 5, interval_s: float = 0.2, clock=clocks.time_ns) -> None:
         """Send sync and follow-up broadcasts from this computer's clock.
 
         On the bench this ties the nodes to the laptop clock. In the field the Pi sends
@@ -295,7 +296,7 @@ class Rig:
             args["on"] = int(bool(on))
         return self.bus.request_json(self.addresses[self.node_of(device_id)], Msg.OUTPUT, args)
 
-    def arm(self, run_id: str, start_in_s: float = 5.0, clock=time.time_ns, resume: bool = True) -> int:
+    def arm(self, run_id: str, start_in_s: float = 5.0, clock=clocks.time_ns, resume: bool = True) -> int:
         """Start a run on every node at one agreed time. With ``resume`` (the default) a node that loses
         power during the run goes on recording it in a new part file when it is back; ``resume=False``
         leaves a restarted node idle."""

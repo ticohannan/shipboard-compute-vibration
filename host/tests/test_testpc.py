@@ -1,6 +1,7 @@
 # Copyright (c) 2026, Tico Hannan. BSD 3-Clause License, see LICENSE.
 """The test PC agent, the burst load and the Windows diagnostics parsers, on this computer."""
 import json
+import signal
 import sys
 import threading
 import time
@@ -47,7 +48,8 @@ def test_kernels_are_repeatable_and_checks_catch_errors(monkeypatch):
 
 def test_exit_codes_are_named():
     assert burst.describe_exit(0xC0000005) == "0xC0000005 ACCESS_VIOLATION"
-    assert burst.describe_exit(13) == "exit 13" and burst.describe_exit(-9) == "signal SIGKILL"
+    assert burst.describe_exit(13) == "exit 13"
+    assert burst.describe_exit(-9) == ("signal SIGKILL" if hasattr(signal, "SIGKILL") else "signal 9")   # Windows has no SIGKILL
 
 
 def test_agent_refuses_a_wrong_token(pc):
@@ -143,7 +145,7 @@ def test_diagnostics_degrade_cleanly_off_windows_and_files_are_served(pc):
     pc.call("session", run_id="diag")
     if not windiag.IS_WINDOWS:
         assert pc.call("diag_start") == {"skipped": "not Windows"}
-        assert pc.call("diag_events")["skipped"] == "not Windows"
+    assert pc.call("diag_events")["skipped"] == (None if windiag.IS_WINDOWS else "not Windows")
     names = [f["name"] for f in pc.call("files")["files"]]
     assert "events.json" in names
     with pytest.raises(IOError, match="404"):

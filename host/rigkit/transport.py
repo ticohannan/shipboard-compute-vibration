@@ -14,6 +14,7 @@ import struct
 import threading
 import time
 
+from . import clocks
 from .protocol import BROADCAST, REPLY, Frame, FrameReader, Msg, Status, json_payload, wire_bytes
 
 
@@ -219,11 +220,11 @@ class Bus:
                 retries: int | None = None) -> bytes:
         """Send one request; return the reply payload after the status byte."""
         with self._lock:
-            t0 = time.monotonic()
+            t0 = clocks.monotonic()
             try:
                 return self._request(dst, mtype, payload, timeout, self.retries if retries is None else retries)
             finally:
-                self.stats["busy_s"] += time.monotonic() - t0
+                self.stats["busy_s"] += clocks.monotonic() - t0
 
     def _request(self, dst: int, mtype: int, payload: bytes, timeout: float | None, retries: int) -> bytes:
         timeout = self.timeout if timeout is None else timeout
@@ -266,7 +267,7 @@ class Bus:
             for frame in self._reader.feed(self.transport.read(0)):
                 self._note_foreign(frame)
 
-    def time_mark(self, sync_id: int, clock=time.time_ns) -> None:
+    def time_mark(self, sync_id: int, clock=clocks.time_ns) -> None:
         """One TIME_SYNC and its TIME_FOLLOWUP from this computer's clock."""
         with self._lock:
             self.broadcast(Msg.TIME_SYNC, struct.pack("<H", sync_id & 0xFFFF))

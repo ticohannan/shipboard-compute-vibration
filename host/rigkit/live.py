@@ -43,6 +43,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+from . import clocks
 from .protocol import Msg
 from .transport import BusError, NodeError
 
@@ -568,7 +569,7 @@ class Collector:
             r = unpack_live(raw)
             if not r["n"]:
                 return
-            arrival = time.time()
+            arrival = clocks.time_s()
             offset = self._clock.get(node)
             t0 = r["t0_us"] / 1e6 + offset if offset is not None else arrival - r["n"] / r["rate_hz"]
             channels = self.devices[device]["channels"][:r["channels"]]
@@ -639,7 +640,7 @@ class Collector:
             if grew and reply.get("state") == "running":
                 self.mark(f"{node}: {grew:g} more {text}", "warning", key=node)
         if reply.get("local_us") is not None:
-            self._clock[node] = time.time() - reply["local_us"] / 1e6
+            self._clock[node] = clocks.time_s() - reply["local_us"] / 1e6
         extra = {}
         free, rate = reply.get("storage_free"), self._write_rate.get(node)
         if reply.get("state") == "running" and free is not None:
