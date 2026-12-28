@@ -54,10 +54,10 @@ A supply shared over the cable joins the two loggers' grounds along that cable. 
 
 - **A line, not a star.** Stations hang on one cable; the two ends are the stations furthest apart. Stubs to stations in between stay short (*assumed*: under 0.3 m at 115,200 baud).
 - **Ends are stations that are always powered.** A station that is sometimes unplugged (a laptop) goes in the middle and carries neither termination nor bias.
-- **A reference wire always runs with the pair**, joining the stations' grounds, unless the transceivers are isolated; then the isolated sides' common terminals are joined instead.
+- **A reference wire always runs with the pair**, joining the stations' grounds at the modules' GND pins (a terminal marked Earth may not be joined to GND: [XY]), unless the transceivers are isolated; then the isolated sides' common terminals are joined instead.
 - **Cable.** Twisted pair. Network cable serves for short runs: one pair for A and B, the others for ground, supply and a timing pulse.
 
-**Termination and bias with automatic-direction modules.** The XY-485 has no direction pin [XY]: modules of this kind switch the driver on only while sending a 0 and leave the 1 and the idle state to bias resistors on the board, whose values the seller does not give. A receiver needs about 200 mV between A and B to read a 1 (the RS485 standard's threshold; check the transceiver's datasheet). Termination pulls A and B together and works against the bias (*calculated* for a 3.3 V supply):
+**Termination and bias with automatic-direction modules.** The XY-485 has no direction pin [XY]: modules of this kind switch the driver on only while sending a 0 and leave the 1 and the idle state to bias resistors on the board, whose values the seller does not give ([XY] has a calculation for 4.7 kΩ). A receiver needs about 200 mV between A and B to read a 1 (the RS485 standard's threshold; check the transceiver's datasheet). Termination pulls A and B together and works against the bias (*calculated* for a 3.3 V supply):
 
 | Termination | Bias current for 200 mV | External bias resistors, A to 3.3 V and B to GND |
 | --- | --- | --- |
