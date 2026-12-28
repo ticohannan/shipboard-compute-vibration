@@ -71,7 +71,7 @@ const uint8_t IIS_WHO_AM_I = 0x0F, IIS_FIFO_CTRL3 = 0x09, IIS_FIFO_CTRL4 = 0x0A,
               IIS_CTRL3_C = 0x12, IIS_CTRL4_C = 0x13, IIS_FIFO_STAT1 = 0x3A, IIS_FIFO_TAG = 0x78;
 // LSM6DSV16X registers, as in lsm6dsv16x_bringup.
 const uint8_t LSM_WHO_AM_I = 0x0F, LSM_CTRL1 = 0x10, LSM_CTRL2 = 0x11, LSM_CTRL3 = 0x12, LSM_CTRL6 = 0x15,
-              LSM_CTRL8 = 0x17, LSM_OUT_G = 0x22;
+              LSM_CTRL7 = 0x16, LSM_CTRL8 = 0x17, LSM_CTRL9 = 0x18, LSM_OUT_G = 0x22;
 
 void iisWrite(Dev &d, uint8_t reg, uint8_t val) {
   d.spi->beginTransaction(iisSpi);
@@ -123,14 +123,19 @@ bool lsmRead(Dev &d, uint8_t reg, uint8_t *buf, uint8_t n) {
   return true;
 }
 
+// The low-pass filters are there because the chip runs at 960 Hz and is read at 200 Hz: vibration above 100 Hz
+// folds down to frequencies it does not have. They reduce that, they do not remove it (docs/hardware/
+// lsm6dsv16x-micro.md). They are set before the sensors are switched on, so they settle within the delay.
 bool lsmStart(Dev &d) {
   uint8_t id = 0;
   if (!lsmRead(d, LSM_WHO_AM_I, &id, 1) || id != 0x70) return false;
   if (!lsmWrite(d, LSM_CTRL3, 0x01)) return false;  // software reset
   delay(20);
   bool ok = lsmWrite(d, LSM_CTRL3, 0x44);           // BDU + auto-increment
-  ok &= lsmWrite(d, LSM_CTRL8, 0x01);               // +-4 g, 0.122 mg/LSB
-  ok &= lsmWrite(d, LSM_CTRL6, 0x02);               // +-500 dps, 17.5 mdps/LSB
+  ok &= lsmWrite(d, LSM_CTRL9, 0x08);               // accelerometer through its second low-pass filter (LPF2)
+  ok &= lsmWrite(d, LSM_CTRL8, 0x41);               // LPF2 at ODR/20 = 48 Hz; +-4 g, 0.122 mg/LSB
+  ok &= lsmWrite(d, LSM_CTRL7, 0x01);               // gyroscope through its first low-pass filter (LPF1)
+  ok &= lsmWrite(d, LSM_CTRL6, 0x52);               // LPF1 at 57.9 Hz; +-500 dps, 17.5 mdps/LSB
   ok &= lsmWrite(d, LSM_CTRL1, 0x09);               // accelerometer 960 Hz
   ok &= lsmWrite(d, LSM_CTRL2, 0x09);               // gyroscope 960 Hz
   delay(50);

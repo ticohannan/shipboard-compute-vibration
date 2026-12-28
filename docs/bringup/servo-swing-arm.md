@@ -70,7 +70,7 @@ track = camera.one_tag(table)        # t_s, x_px, y_px, turn_deg, and with a len
 swingarm.camera_offset_ms(ds, "imu_0", 1.0, radius_m=0.10)
 ```
 
-Both see the same sine; the difference of the two fitted phases, turned into time, is how much later the camera's clock puts the swing than the logger's. It cannot tell an offset from the same offset plus half a period, so it is for clocks already known to agree roughly, which the sync LED of [leds-sync-and-light.md](leds-sync-and-light.md) settles. Note the result beside the LED's.
+Both see the same sine; the difference of the two fitted phases, turned into time, is how much later the camera's clock puts the swing than the logger's. It cannot tell an offset from the same offset plus half a period, so it is for clocks already known to agree roughly, which the sync LED of [leds-sync-and-light.md](leds-sync-and-light.md) settles. The logger's side includes the delay of the inertial sensor's low-pass filters, about 5 ms (*calculated*; [lsm6dsv16x-micro.md](../hardware/lsm6dsv16x-micro.md)). Note the result beside the LED's.
 
 ## 3. In practice mode
 
