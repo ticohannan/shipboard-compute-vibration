@@ -217,6 +217,10 @@ class SimNode(Node):
                 if dev.get("bus_type") == "i2c":
                     found.setdefault(dev.get("port", "?"), []).append(dev.get("address"))
             return {"found": found, "simulated": True}
+        if test == "i2c_free":
+            ports = sorted({dev.get("port", "?") for dev in self.devices.values() if dev.get("bus_type") == "i2c"})
+            result = {"held": True} if args.get("leave") else {"held": True, "wire_alone": False, "free_used": True, "after_free": True}
+            return {"ports": {p: dict(result) for p in ports}, "simulated": True}
         if test == "spi_whoami":
             return {"simulated": True,
                     "found": {d: "0x7B" for d, dev in self.devices.items() if dev.get("bus_type") == "spi"}}

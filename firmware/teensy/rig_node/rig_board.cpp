@@ -137,6 +137,92 @@ bool lsmStart(Dev &d) {
   return ok;
 }
 
+// ---- freeing a held I2C bus -------------------------------------------------------------------------------
+// A Teensy that restarts in the middle of an I2C read leaves the sensor waiting for clock pulses with the data
+// line held low, and the bus stays blocked until the clock is pulsed or the sensor loses power. The Wire
+// library pulses the clock only when it has seen the bus become busy itself, which a fresh start has not.
+
+struct I2cPort { TwoWire *wire; const char *name; uint8_t sda, scl; bool held, freed; };
+I2cPort i2cPorts[3] = {{&Wire, "Wire", 18, 19, false, false}, {&Wire1, "Wire1", 17, 16, false, false},
+                       {&Wire2, "Wire2", 25, 24, false, false}};
+
+// Open-drain by hand: a line is pulled low or let go, never driven high.
+void i2cLine(uint8_t pin, bool high) {
+  if (high) {
+    pinMode(pin, INPUT_PULLUP);
+  } else {
+    digitalWrite(pin, LOW);
+    pinMode(pin, OUTPUT);
+  }
+  delayMicroseconds(5);
+}
+
+bool i2cIdle(const I2cPort &p) { return digitalRead(p.sda) && digitalRead(p.scl); }
+
+// Nine clock pulses with the data line let go: whatever bit the sensor had reached, one of them is the
+// acknowledge it does not get, and it lets go. A stop condition ends the transfer. The pins are left as plain
+// inputs, so Wire's begin() has to follow. Returns true when both lines are high at the end.
+bool i2cFree(const I2cPort &p) {
+  i2cLine(p.sda, true);
+  i2cLine(p.scl, true);
+  if (!digitalRead(p.scl)) return false;  // the clock line itself is held: pulses cannot help
+  for (int i = 0; i < 9; i++) { i2cLine(p.scl, false); i2cLine(p.scl, true); }
+  i2cLine(p.scl, false);
+  i2cLine(p.sda, false);
+  i2cLine(p.scl, true);
+  i2cLine(p.sda, true);
+  return i2cIdle(p);
+}
+
+// Start a port for the sensors on it, freeing it first if a line is held low. A bus that is idle gets no pulses.
+void i2cBegin(I2cPort &p) {
+  i2cLine(p.sda, true);
+  i2cLine(p.scl, true);
+  if (!i2cIdle(p)) {
+    p.held = true;
+    p.freed = i2cFree(p);
+  }
+  p.wire->begin();
+  p.wire->setClock(400000);
+}
+
+I2cPort &i2cPortOf(const TwoWire *wire) {
+  for (int p = 0; p < 2; p++) if (i2cPorts[p].wire == wire) return i2cPorts[p];
+  return i2cPorts[2];
+}
+
+// For the self-test: start reading WHO_AM_I by hand and stop with the clock high while the sensor sends the
+// first bit, a 0 (the value is 0x70). That is the state a restart in the middle of a read leaves behind.
+// Returns true when the sensor then holds the data line low.
+bool i2cByteOut(const I2cPort &p, uint8_t value) {  // returns true when the sensor acknowledges
+  for (int bit = 7; bit >= 0; bit--) {
+    i2cLine(p.sda, (value >> bit) & 1);
+    i2cLine(p.scl, true);
+    i2cLine(p.scl, false);
+  }
+  i2cLine(p.sda, true);
+  i2cLine(p.scl, true);
+  bool ack = !digitalRead(p.sda);
+  i2cLine(p.scl, false);
+  return ack;
+}
+
+bool i2cHold(const I2cPort &p, uint8_t addr) {
+  i2cLine(p.sda, true);
+  i2cLine(p.scl, true);
+  i2cLine(p.sda, false);  // start
+  i2cLine(p.scl, false);
+  bool ack = i2cByteOut(p, (uint8_t)(addr << 1)) && i2cByteOut(p, LSM_WHO_AM_I);
+  i2cLine(p.sda, true);   // repeated start
+  i2cLine(p.scl, true);
+  i2cLine(p.sda, false);
+  i2cLine(p.scl, false);
+  ack = ack && i2cByteOut(p, (uint8_t)(addr << 1 | 1));
+  i2cLine(p.sda, true);
+  i2cLine(p.scl, true);
+  return ack && !digitalRead(p.sda);
+}
+
 // Called from the sampling interrupt: one sample into a device's ring.
 inline void ringPut(Dev &d, const void *sample) {
   uint32_t next = d.head + 1 == d.cap ? 0 : d.head + 1;
@@ -339,8 +425,7 @@ class TeensyHal : public Hal {
       } else if (d.kind == PART_LSM6DSV16X) {
         d.wire = strcmp(port, "Wire1") == 0 ? &Wire1 : strcmp(port, "Wire2") == 0 ? &Wire2 : &Wire;
         d.addr = (uint8_t)jsonGetNum(dev, end, "address", 0x6B);
-        d.wire->begin();
-        d.wire->setClock(400000);
+        i2cBegin(i2cPortOf(d.wire));
         ringSamples = 256;
       } else if (d.kind == PART_ICS43434) {
         jsonGetStr(jsonFind(dev, end, "straps"), end, "select", text, sizeof(text));
@@ -517,6 +602,7 @@ class TeensyHal : public Hal {
       snprintf(out + o, cap - (size_t)o, "}}");
       return true;
     }
+    if (strcmp(name, "i2c_free") == 0) return i2cFreeTest(args, argsEnd, out, cap);
     if (strcmp(name, "sd_speed") == 0) {
       uint32_t mb = (uint32_t)jsonGetNum(args, argsEnd, "size_mb", 16);
       if (mb < 1) mb = 1;
@@ -550,6 +636,45 @@ class TeensyHal : public Hal {
       return true;
     }
     return false;
+  }
+
+  // Self-test "i2c_free": make the first sensor on each I2C port hold its data line, then see whether the Wire
+  // library alone gets it back and whether i2cBegin does. With "leave":1 the lines stay held, for a restart
+  // without a power cut: the start-up has to free them.
+  bool i2cFreeTest(const char *args, const char *argsEnd, char *out, size_t cap) {
+    bool leave = args && jsonGetNum(args, argsEnd, "leave", 0) != 0;
+    sampleTimer.end();
+    int o = snprintf(out, cap, "{\"test\":\"i2c_free\",\"ports\":{");
+    bool first = true;
+    for (I2cPort &p : i2cPorts) {
+      Dev *d = nullptr;
+      for (int i = nDevs - 1; i >= 0; i--) if (devs[i].kind == PART_LSM6DSV16X && devs[i].wire == p.wire) d = &devs[i];
+      if (!d) continue;
+      bool held = i2cHold(p, d->addr);
+      o += snprintf(out + o, cap - (size_t)o, "%s\"%s\":{\"held\":%s", first ? "" : ",", p.name, held ? "true" : "false");
+      first = false;
+      if (!leave) {
+        uint8_t id = 0;
+        p.wire->begin();
+        p.wire->setClock(400000);
+        bool alone = lsmRead(*d, LSM_WHO_AM_I, &id, 1) && id == 0x70;
+        if (alone) i2cHold(p, d->addr);  // the library got it back: hold it again for i2cBegin
+        I2cPort before = p;               // the status line on USB is about real start-ups, not this test
+        p.held = false;
+        i2cBegin(p);
+        bool used = p.held;               // false: the line was not held any more, so nothing was shown
+        p.held = before.held;
+        p.freed = before.freed;
+        id = 0;
+        bool freed = lsmRead(*d, LSM_WHO_AM_I, &id, 1) && id == 0x70;
+        o += snprintf(out + o, cap - (size_t)o, ",\"wire_alone\":%s,\"free_used\":%s,\"after_free\":%s",
+                      alone ? "true" : "false", used ? "true" : "false", freed ? "true" : "false");
+      }
+      o += snprintf(out + o, cap - (size_t)o, "}");
+    }
+    snprintf(out + o, cap - (size_t)o, "}}");
+    if (!leave) sampleTimer.begin(sampleTick, SAMPLE_TICK_US);
+    return true;
   }
 
  private:
@@ -598,6 +723,8 @@ void usbConsole() {
       Serial.printf("address %d  name %s  state %s  card %s  free %llu MB  streams %d\n", node->address, node->name,
                     node->state(), hal.cardOk ? "ok" : "MISSING", hal.freeBytes >> 20, nDevs);
       for (int i = 0; i < nDevs; i++) Serial.printf("  %s  %.0f Hz  %s\n", devs[i].s.device, devs[i].s.rateHz, devs[i].s.dtype);
+      for (const I2cPort &p : i2cPorts)
+        if (p.held) Serial.printf("  %s was held low when it was started: %s\n", p.name, p.freed ? "freed" : "NOT freed");
     } else if (strcmp(line, "ls") == 0) {
       char fname[80];
       uint32_t size;

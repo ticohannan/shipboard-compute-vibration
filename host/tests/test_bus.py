@@ -141,3 +141,8 @@ def test_storage_and_download_numbers(cfg, lib):
     assert plan.loc["teensy_a", "over_the_bus"].startswith("too slow") and plan.loc["pi", "over_the_bus"] == "practical"
     est = storage.download_estimate(1e6, 115200)
     assert 9000 < est["payload_bytes_per_s"] < 11520       # below the 11,520 bytes/s line rate
+
+
+def test_i2c_free_covers_every_port_with_a_sensor(cfg, lib):
+    result = Rig.simulated(cfg, lib).selftest("teensy_b", "i2c_free")
+    assert result["ports"] and all(p["free_used"] and p["after_free"] for p in result["ports"].values())
